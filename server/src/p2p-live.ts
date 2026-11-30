@@ -23,6 +23,7 @@ import {
   serverInstanceId,
   tryAcquireAdUpdateLock,
 } from "./redis.js";
+import { getActiveTargetAdId, recordTargetAdUpdate } from "./target-ad.js";
 
 const proposalMaximumAgeMs = config.p2pMaximumMarketDataAgeMs;
 const liveAdIdPattern = /^\d{1,32}$/;
@@ -1127,6 +1128,26 @@ export async function applyP2PPriceProposal(
 
   const proposal = await getP2PProposalById(proposalId);
   if (!proposal) throw new P2PLiveError("Price proposal was not found", 404);
+
+  // CRITICAL SAFETY RESTRICTION: Only allow updates to the configured target advertisement.
+  // This is the core restriction for the Target Advertisement ID feature.
+  const activeTargetAdId = await getActiveTargetAdId();
+  if (!activeTargetAdId) {
+    throw new P2PLiveError(
+      "No target advertisement is configured. All ad updates are blocked for safety.",
+      409,
+      true,
+    );
+  }
+  if (proposal.ownAdId !== activeTargetAdId) {
+    throw new P2PLiveError(
+      `Proposal is for ad ${proposal.ownAdId} but the configured target is ${activeTargetAdId}. ` +
+      "Only the verified target advertisement can be updated. Other ads are untouched.",
+      409,
+      true,
+    );
+  }
+
   const lockClient = await recordUpdateStart(proposalId, proposal, actor, requestId);
 
   // Distributed rate-limit: per-ad per-minute
@@ -1189,6 +1210,18 @@ export async function applyP2PPriceProposal(
     }
     validateProposalAge(proposal.createdAt);
 
+    // RE-VERIFY TARGET AD BEFORE UPDATE: Ensure the target hasn't changed during processing.
+    const targetBeforeUpdate = await getActiveTargetAdId();
+    if (targetBeforeUpdate !== proposal.ownAdId) {
+      throw new P2PLiveError(
+        `Target advertisement changed during processing. ` +
+        `Expected ${proposal.ownAdId}, found ${targetBeforeUpdate ?? "none"}. ` +
+        "Update aborted for safety.",
+        409,
+        true,
+      );
+    }
+
     updateAttempted = true;
     const response = await updateP2PAd(
       buildAdUpdatePayload(finalAd, proposal.proposedPrice, paymentIds),
@@ -1225,6 +1258,10 @@ export async function applyP2PPriceProposal(
       durationMs: Date.now() - startedAt,
     });
     outcomeRecorded = true;
+
+    // Record the successful update in the target advertisement table.
+    await recordTargetAdUpdate(actor, proposal.ownAdId, confirmedAd.price, requestId);
+
     logger.warn({
       actor,
       adId: proposal.ownAdId,

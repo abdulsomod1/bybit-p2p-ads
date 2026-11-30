@@ -8,6 +8,7 @@ import {
   type P2PAdRepricingConfig,
   type P2PPriceProposal,
 } from "./p2p.js";
+import { getActiveTargetAdId } from "./target-ad.js";
 
 export type StoredP2PProposal = P2PPriceProposal & {
   id: string;
@@ -207,9 +208,31 @@ async function runAutomaticProposalUpdates(
   };
 
   const worker = async () => {
+    // CRITICAL: Get the target ad ID once at worker start.
+    // This ensures automatic updates only process the verified target advertisement.
+    const activeTargetAdId = await getActiveTargetAdId();
+
     while (!stopDispatch) {
       const proposal = stored[nextProposalIndex++];
       if (!proposal) return;
+
+      // CRITICAL SAFETY FILTER: Skip all ads that are not the configured target.
+      // This is the primary enforcement of the Target Advertisement ID feature.
+      // - If no target is configured, all ads are blocked for safety.
+      // - If the ad is not the target, it is skipped regardless of its own repricing config.
+      if (!activeTargetAdId) {
+        await updateProposalStatus(proposal, "skipped", "No target advertisement configured. All ad updates blocked for safety.");
+        continue;
+      }
+      if (proposal.ownAdId !== activeTargetAdId) {
+        await updateProposalStatus(
+          proposal,
+          "skipped",
+          `Advertisement ${proposal.ownAdId} is not the configured target ad (${activeTargetAdId}). Only the verified target advertisement can be updated.`,
+        );
+        continue;
+      }
+
       const repricingConfig = repricingConfigs.get(proposal.ownAdId);
       if (!repricingConfig?.enabled) continue;
       if (repricingConfig.pauseReason) {

@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { clientQueryMock, poolQueryMock, scanP2PMarketMock } = vi.hoisted(() => ({
+const { clientQueryMock, poolQueryMock, scanP2PMarketMock, getActiveTargetAdIdMock } = vi.hoisted(() => ({
   clientQueryMock: vi.fn(),
   poolQueryMock: vi.fn(),
   scanP2PMarketMock: vi.fn(),
+  getActiveTargetAdIdMock: vi.fn(),
 }));
 
 vi.mock("./db.js", () => ({
@@ -33,6 +34,10 @@ vi.mock("./p2p.js", () => ({
     return BigInt(whole) * 10n ** 10n + BigInt(fraction.padEnd(10, "0"));
   },
   scanP2PMarket: scanP2PMarketMock,
+}));
+
+vi.mock("./target-ad.js", () => ({
+  getActiveTargetAdId: getActiveTargetAdIdMock,
 }));
 
 import {
@@ -116,13 +121,18 @@ function configureDatabase(emergencyStopped: boolean): void {
       rateLimitWarnings: 0,
     },
   });
+  // Return the own ad ID used in test proposals so the automatic worker accepts it
+  getActiveTargetAdIdMock.mockResolvedValue("123");
 }
 
 describe("automatic P2P proposal execution", () => {
   beforeEach(() => {
+    // Set mock return value BEFORE reset so the mock configuration persists
+    getActiveTargetAdIdMock.mockResolvedValue("123");
     poolQueryMock.mockReset();
     clientQueryMock.mockReset();
     scanP2PMarketMock.mockReset();
+    // Don't reset getActiveTargetAdIdMock here as we set it above
   });
 
   it("applies eligible proposals through the automatic handler without manual approval", async () => {

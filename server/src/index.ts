@@ -34,6 +34,13 @@ import {
   stopP2PLiveMode,
 } from "./p2p-live.js";
 import {
+  disableTargetAd,
+  getTargetAdState,
+  getActiveTargetAdId,
+  TargetAdError,
+  verifyAndSetTargetAd,
+} from "./target-ad.js";
+import {
   initRedis,
   closeRedis,
   checkRedisHealth,
@@ -431,6 +438,61 @@ app.get("/api/p2p/proposals", requireAuth, requireRole("admin"), async (_req, re
     logger.error({ err: error }, "P2P proposal history lookup failed");
     res.status(503).json({
       error: { code: "DATABASE_UNAVAILABLE", message: "P2P proposals are unavailable" },
+    });
+  }
+});
+
+app.get("/api/p2p/target-ad/status", requireAuth, requireRole("admin"), async (_req, res) => {
+  try {
+    const state = await getTargetAdState();
+    res.json(state);
+  } catch (error) {
+    logger.error({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Target ad status lookup failed");
+    res.status(503).json({ error: { code: "TARGET_AD_STATUS_UNAVAILABLE", message: "Target ad status is unavailable" } });
+  }
+});
+
+app.post("/api/p2p/target-ad/verify", requireAuth, requireRole("admin"), async (req, res) => {
+  const parsed = z.object({
+    bybitAdId: z.string().regex(/^\d{1,32}$/),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Invalid Advertisement ID format" } });
+    return;
+  }
+  try {
+    const targetAd = await verifyAndSetTargetAd(
+      req.authUser!.username,
+      parsed.data.bybitAdId,
+      req.requestId,
+    );
+    res.json({ targetAd });
+  } catch (error) {
+    if (error instanceof TargetAdError) {
+      res.status(error.statusCode).json({ error: { code: "TARGET_AD_VERIFICATION_FAILED", message: error.message } });
+      return;
+    }
+    logger.error({
+      requestId: req.requestId,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    }, "Target ad verification failed");
+    res.status(503).json({
+      error: { code: "TARGET_AD_VERIFICATION_FAILED", message: "Target ad verification failed" },
+    });
+  }
+});
+
+app.post("/api/p2p/target-ad/disable", requireAuth, requireRole("admin"), async (req, res) => {
+  try {
+    const state = await disableTargetAd(req.authUser!.username, req.requestId);
+    res.json(state);
+  } catch (error) {
+    logger.error({
+      requestId: req.requestId,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    }, "Target ad disable failed");
+    res.status(503).json({
+      error: { code: "TARGET_AD_DISABLE_FAILED", message: "Target ad could not be disabled" },
     });
   }
 });
