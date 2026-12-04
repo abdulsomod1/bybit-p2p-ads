@@ -24,7 +24,7 @@ input:focus { outline: 3px solid #dbeafe; border-color: #2563eb; }
 .secondary { border: 1px solid #d0d5dd; border-radius: 8px; background: white; color: #344054; padding: 10px 14px; font-weight: 700; }
 .secondary:disabled { opacity: .65; cursor: not-allowed; }
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 220px minmax(0,1fr); }
-aside { background: #101828; color: white; padding: 24px 16px; display: flex; flex-direction: column; }
+aside { position: fixed; top: 0; left: 0; bottom: 0; width: 220px; overflow-y: auto; z-index: 20; background: #101828; color: white; padding: 24px 16px; display: flex; flex-direction: column; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px 28px; }
 aside nav { display: grid; }
 aside nav button { border: 0; border-radius: 8px; background: transparent; color: #d0d5dd; text-align: left; padding: 11px 12px; }
@@ -63,7 +63,7 @@ th { color: #667085; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 900px) {
   .app-shell { grid-template-columns: 1fr; }
-  aside { min-height: 68px; flex-direction: row; align-items: center; }
+  aside { position: sticky; top: 0; width: auto; height: auto; min-height: 68px; overflow: visible; flex-direction: row; align-items: center; }
   .brand { padding: 0; }
   aside nav { margin-left: 20px; }
   .logout { margin: 0 0 0 auto; }
