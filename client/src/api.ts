@@ -77,6 +77,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ operationType, idempotencyKey }),
     }),
+  // Target Advertisement API
+  getTargetAdStatus: () => request<TargetAdState>("/p2p/target-ad/status"),
+  verifyTargetAd: (bybitAdId: string) =>
+    request<{ targetAd: TargetAdvertisement }>("/p2p/target-ad/verify", {
+      method: "POST",
+      body: JSON.stringify({ bybitAdId }),
+    }),
+  disableTargetAd: () => request<TargetAdState>("/p2p/target-ad/disable", { method: "POST" }),
 };
 
 export type P2PLiveStatus = {
@@ -161,6 +169,42 @@ export type OwnP2PAd = {
   maxAmount: string;
   repricing: P2PAdRepricingSettings | null;
 };
+
+export type TargetAdState = {
+  status:
+    | "not_configured"
+    | "verification_pending"
+    | "verified"
+    | "active"
+    | "disabled"
+    | "advertisement_not_found"
+    | "ownership_verification_failed"
+    | "update_failed";
+  targetAd: TargetAdvertisement | null;
+  configuredTargetAdId: string | null;
+  isAutomaticManagementEnabled: boolean;
+};
+
+export type TargetAdvertisement = {
+  id: string;
+  bybitAdId: string;
+  asset: string | null;
+  fiatCurrency: string | null;
+  currentPrice: string | null;
+  isActive: boolean;
+  verificationStatus: TargetAdVerificationStatus;
+  lastVerifiedAt: string | null;
+  lastSuccessfulUpdateAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TargetAdVerificationStatus =
+  | "pending"
+  | "verified"
+  | "verification_failed"
+  | "not_found"
+  | "ownership_invalid";
 
 export type Operation = {
   id: string;

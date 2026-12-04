@@ -7,6 +7,8 @@ import {
   P2PAutomationMetrics,
   P2PLiveStatus,
   PriceProposal,
+  TargetAdState,
+  TargetAdvertisement,
 } from "./api";
 import { createSecureUuid } from "./uuid";
 
@@ -65,6 +67,10 @@ function App() {
   const [proposals, setProposals] = useState<PriceProposal[]>([]);
   const [adRepricingDrafts, setAdRepricingDrafts] = useState<Record<string, AdRepricingDraft>>({});
   const [busy, setBusy] = useState("");
+  // Target Advertisement State
+  const [targetAdState, setTargetAdState] = useState<TargetAdState | null>(null);
+  const [targetAdDraftId, setTargetAdDraftId] = useState("");
+  const [targetAdInputError, setTargetAdInputError] = useState("");
 
   const setOwnAdsWithDrafts = useCallback((ads: OwnP2PAd[]) => {
     setOwnAds(ads);
@@ -84,6 +90,7 @@ function App() {
       api.p2pLiveStatus(),
       api.p2pAds(),
       api.p2pAutomationMetrics(),
+      api.getTargetAdStatus(),
     ]);
     if (results[0].status === "fulfilled") setHealth(results[0].value);
     if (results[1].status === "fulfilled") setStatus(results[1].value);
@@ -98,6 +105,7 @@ function App() {
       setOwnAdsWithDrafts(results[5].value.ads);
     }
     if (results[6].status === "fulfilled") setAutomationMetrics(results[6].value);
+    if (results[7].status === "fulfilled") setTargetAdState(results[7].value);
     const failure = results.find((result) => result.status === "rejected");
     if (failure?.status === "rejected") {
       throw failure.reason instanceof Error ? failure.reason : new Error("Unable to load dashboard");
@@ -117,11 +125,12 @@ function App() {
   useEffect(() => {
     if (!user) return;
     const timer = window.setInterval(() => {
-      Promise.all([api.p2pProposals(), api.p2pLiveStatus(), api.p2pAutomationMetrics()])
-        .then(([proposalResult, liveResult, metricsResult]) => {
+      Promise.all([api.p2pProposals(), api.p2pLiveStatus(), api.p2pAutomationMetrics(), api.getTargetAdStatus()])
+        .then(([proposalResult, liveResult, metricsResult, targetAdResult]) => {
           setProposals(proposalResult.proposals);
           setLiveStatus(liveResult);
           setAutomationMetrics(metricsResult);
+          setTargetAdState(targetAdResult);
         })
         .catch((reason: unknown) => setError(
           reason instanceof Error ? reason.message : "Unable to refresh repricing status",
@@ -285,6 +294,58 @@ function App() {
     }
   }
 
+  async function verifyTargetAd() {
+    const adId = targetAdDraftId.trim();
+    if (!adId) {
+      setTargetAdInputError("Please enter a valid Advertisement ID");
+      return;
+    }
+    if (!/^\d{1,32}$/.test(adId)) {
+      setTargetAdInputError("Advertisement ID must be 1-32 digits");
+      return;
+    }
+    setError("");
+    setTargetAdInputError("");
+    setBusy("target-verify");
+    try {
+      const result = await api.verifyTargetAd(adId);
+      setTargetAdState((prev) => prev ? { ...prev, targetAd: result.targetAd, status: "verified" } : null);
+      setTargetAdDraftId("");
+    } catch (reason) {
+      setTargetAdInputError(reason instanceof Error ? reason.message : "Verification failed");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleDisableTargetAd() {
+    if (!window.confirm("Disable automatic management for the target advertisement?")) return;
+    setError("");
+    setBusy("target-disable");
+    try {
+      const result = await api.disableTargetAd();
+      setTargetAdState(result);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Failed to disable target ad");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function targetAdStatusLabel(status: TargetAdState["status"]): string {
+    switch (status) {
+      case "not_configured": return "Not configured";
+      case "verification_pending": return "Verification pending";
+      case "verified": return "Verified (enable Auto to activate)";
+      case "active": return "Active - managing target ad";
+      case "disabled": return "Disabled";
+      case "advertisement_not_found": return "Advertisement not found";
+      case "ownership_verification_failed": return "Ownership verification failed";
+      case "update_failed": return "Update failed";
+      default: return status;
+    }
+  }
+
   if (checking) return <main className="center"><div className="spinner" /><p>Checking session...</p></main>;
 
   if (!user) {
@@ -419,6 +480,110 @@ function App() {
           {status?.bybitTestnet === false && (
             <div className="alert warning" role="status">Configured for Bybit mainnet. LIVE updates affect public advertisements.</div>
           )}
+        </section>
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <p className="eyebrow">Target Advertisement</p>
+              <h2>Specific ad management</h2>
+            </div>
+            <div className="panel-head">
+              <span className={`status ${targetAdState?.status === "active" ? "success-text" : targetAdState?.status === "verified" || targetAdState?.status === "not_configured" ? "" : "warning-text"}`}>
+                {targetAdState ? targetAdStatusLabel(targetAdState.status) : "Loading..."}
+              </span>
+            </div>
+          </div>
+          <p>
+            Specify the exact Bybit P2P Advertisement ID the bot is permitted to manage.
+            The bot will ONLY update this advertisement — all other ads remain untouched.
+            Verification confirms ownership before activation.
+          </p>
+          {targetAdState?.targetAd ? (
+            <div className="metrics" style={{ marginBottom: "1rem" }}>
+              <article>
+                <span>Ad ID</span>
+                <strong>{targetAdState.targetAd.bybitAdId}</strong>
+              </article>
+              <article>
+                <span>Asset</span>
+                <strong>{targetAdState.targetAd.asset ?? "—"}</strong>
+              </article>
+              <article>
+                <span>Fiat</span>
+                <strong>{targetAdState.targetAd.fiatCurrency ?? "—"}</strong>
+              </article>
+              <article>
+                <span>Current price</span>
+                <strong>{targetAdState.targetAd.currentPrice ? `₦${targetAdState.targetAd.currentPrice}` : "—"}</strong>
+              </article>
+              <article>
+                <span>Status</span>
+                <strong>{targetAdState.targetAd.verificationStatus}</strong>
+              </article>
+              <article>
+                <span>Active</span>
+                <strong>{targetAdState.targetAd.isActive ? "Yes" : "No"}</strong>
+              </article>
+              <article>
+                <span>Last verified</span>
+                <strong>
+                  {targetAdState.targetAd.lastVerifiedAt
+                    ? new Date(targetAdState.targetAd.lastVerifiedAt).toLocaleString()
+                    : "Never"}
+                </strong>
+              </article>
+              <article>
+                <span>Last update</span>
+                <strong>
+                  {targetAdState.targetAd.lastSuccessfulUpdateAt
+                    ? new Date(targetAdState.targetAd.lastSuccessfulUpdateAt).toLocaleString()
+                    : "Never"}
+                </strong>
+              </article>
+            </div>
+          ) : (
+            <p className="empty">No target advertisement configured.</p>
+          )}
+          <div className="settings-row">
+            <label>
+              Advertisement ID
+              <input
+                type="text"
+                inputMode="numeric"
+                placeholder="e.g. 123456"
+                value={targetAdDraftId}
+                onChange={(e) => {
+                  setTargetAdDraftId(e.target.value.replace(/\D/g, ""));
+                  setTargetAdInputError("");
+                }}
+                disabled={busy !== ""}
+                maxLength={32}
+              />
+            </label>
+            <button
+              className="primary"
+              onClick={verifyTargetAd}
+              disabled={busy !== "" || !targetAdDraftId.trim() || !status?.bybitCredentialsConfigured}
+            >
+              {busy === "target-verify" ? "Verifying..." : "Verify & Save Target"}
+            </button>
+            {targetAdState?.targetAd?.isActive && (
+              <button
+                className="danger"
+                onClick={handleDisableTargetAd}
+                disabled={busy !== ""}
+              >
+                {busy === "target-disable" ? "Disabling..." : "Disable"}
+              </button>
+            )}
+          </div>
+          {targetAdInputError && (
+            <div className="alert error" role="alert">{targetAdInputError}</div>
+          )}
+          <p>
+            Only advertisements you own can be verified and set as the target.
+            Automatic repricing requires both LIVE mode and Auto to be enabled.
+          </p>
         </section>
         <section className="panel">
           <div className="panel-head">
