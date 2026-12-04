@@ -39,10 +39,10 @@ describe("Target Ad management",()=>{
   describe("verifyAndSetTargetAd",()=>{
     it("rejects invalid ad ID format",async()=>{await expect(verifyAndSetTargetAd("admin","abc")).rejects.toThrow("1-32 digits");});
     it("rejects ad not found on Bybit",async()=>{vi.mocked(fetchP2PAdDetails).mockRejectedValue(new Error("not found"));await expect(verifyAndSetTargetAd("admin","999999")).rejects.toThrow("not found");});
-    it("rejects ad not owned by account",async()=>{vi.mocked(fetchP2PAdDetails).mockResolvedValue({id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1500",status:10});vi.mocked(fetchOwnAds).mockResolvedValue([]);await expect(verifyAndSetTargetAd("admin","123456")).rejects.toThrow("does not belong");});
+    it("rejects ad not owned by account",async()=>{vi.mocked(fetchP2PAdDetails).mockResolvedValue({id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1500",payments:[],authTag:[],status:10});vi.mocked(fetchOwnAds).mockResolvedValue([]);await expect(verifyAndSetTargetAd("admin","123456")).rejects.toThrow("does not belong");});
     it("verifies and saves owned advertisement",async()=>{
-      vi.mocked(fetchP2PAdDetails).mockResolvedValue({id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1500.00",status:10});
-      vi.mocked(fetchOwnAds).mockResolvedValue([{id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1500.00",status:10}]);
+      vi.mocked(fetchP2PAdDetails).mockResolvedValue({id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1500.00",payments:[],authTag:[],status:10});
+      vi.mocked(fetchOwnAds).mockResolvedValue([{id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1500.00",payments:[],authTag:[],status:10}]);
       mc.mockImplementation(async(q)=>{if(q.includes("SELECT"))return{rows:[]};if(q.includes("INSERT"))return{rows:[r()]};return{rows:[]};});
       const result=await verifyAndSetTargetAd("admin","123456");
       expect(result.bybitAdId).toBe("123456");expect(result.verificationStatus).toBe("verified");expect(result.isActive).toBe(true);
