@@ -30,7 +30,7 @@ aside nav { display: grid; }
 aside nav button { border: 0; border-radius: 8px; background: transparent; color: #d0d5dd; text-align: left; padding: 11px 12px; }
 aside nav button.active { background: #1d2939; color: white; }
 .logout { margin-top: auto; border: 1px solid #344054; border-radius: 8px; background: transparent; color: white; padding: 10px; }
-main { padding: 28px; min-width: 0; }
+main { grid-column: 2; padding: 28px; min-width: 0; }
 header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
 header h1 { margin: 0; }
 .pill { border-radius: 999px; padding: 7px 11px; font-size: 12px; font-weight: 800; text-transform: uppercase; }
@@ -63,7 +63,8 @@ th { color: #667085; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 900px) {
   .app-shell { grid-template-columns: 1fr; }
-  aside { position: sticky; top: 0; width: auto; height: auto; min-height: 68px; overflow: visible; flex-direction: row; align-items: center; }
+  aside { position: sticky; top: 0; left: auto; right: auto; bottom: auto; width: auto; height: auto; min-height: 68px; overflow: visible; flex-direction: row; align-items: center; }
+  main { grid-column: 1; }
   .brand { padding: 0; }
   aside nav { margin-left: 20px; }
   .logout { margin: 0 0 0 auto; }
@@ -73,7 +74,6 @@ th { color: #667085; }
   main { padding: 18px; }
   .metrics { grid-template-columns: 1fr; }
   .panel-head { align-items: flex-start; }
-  aside nav { display: none; }
   .brand strong { display: none; }
   .login-card { padding: 26px; }
 }
