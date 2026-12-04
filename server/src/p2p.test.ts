@@ -387,14 +387,21 @@ describe("P2P dry-run price proposals", () => {
   it("recognizes Bybit authentication and permission failures for automatic pause", () => {
     for (const retCode of [10003, 10004, 10005, 10007]) {
       expect(isBybitAuthenticationError(new BybitRequestError("auth failure", {
+        category: retCode === 10005 ? "permission" : "authentication",
         retryable: false,
         retCode,
       }))).toBe(true);
     }
     expect(isBybitAuthenticationError(new BybitRequestError("rate limited", {
+      category: "rate_limit",
       retryable: true,
       retCode: 10006,
     }))).toBe(false);
+    expect(isBybitAuthenticationError(new BybitRequestError("IP not whitelisted", {
+      category: "ip_whitelist",
+      retryable: false,
+      retCode: 10010,
+    }))).toBe(true);
   });
 
   it("preserves the exact payment method IDs returned for the ad", () => {

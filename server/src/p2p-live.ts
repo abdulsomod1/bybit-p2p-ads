@@ -941,7 +941,7 @@ async function pauseAdvertisementRepricing(
 
 export function isBybitAuthenticationError(error: unknown): boolean {
   return error instanceof BybitRequestError
-    && [10003, 10004, 10005, 10007].includes(error.options.retCode ?? -1);
+    && [10003, 10004, 10005, 10007, 10010].includes(error.options.retCode ?? -1);
 }
 
 function isBybitRateLimitError(error: unknown): boolean {

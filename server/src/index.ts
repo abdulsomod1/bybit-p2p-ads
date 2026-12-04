@@ -10,7 +10,7 @@ import bcrypt from "bcryptjs";
 import { config, validateProductionConfig } from "./config.js";
 import { logger } from "./logger.js";
 import { migrate, pool } from "./db.js";
-import { bybitRequest } from "./bybit.js";
+import { BybitRequestError, bybitRequest } from "./bybit.js";
 import { issueToken, requireAuth, requireRole } from "./auth.js";
 import {
   clearAutomaticRepricingPause,
@@ -378,11 +378,27 @@ app.get("/api/p2p/ads", requireAuth, requireRole("admin"), async (_req, res) => 
       })),
     });
   } catch (error) {
+    const bybitError = error instanceof BybitRequestError ? error : undefined;
     logger.error({
-      errorName: error instanceof Error ? error.name : "UnknownError",
+      err: error,
+      endpoint: bybitError?.options.endpoint ?? "/v5/p2p/item/personal/list",
+      category: bybitError?.options.category ?? "internal",
+      retCode: bybitError?.options.retCode,
+      retMsg: bybitError?.options.retMsg,
+      httpStatus: bybitError?.options.httpStatus,
+      requestId: bybitError?.options.requestId,
+      retryable: bybitError?.options.retryable,
+      timestamp: bybitError?.options.timestamp,
+      recvWindow: bybitError?.options.recvWindow,
+      latencyMs: bybitError?.options.latencyMs,
+      rateLimit: bybitError?.options.rateLimit,
     }, "P2P own-ad list failed");
     res.status(502).json({
-      error: { code: "P2P_ADS_UNAVAILABLE", message: "Unable to retrieve your Bybit advertisements" },
+      error: {
+        code: bybitError ? `BYBIT_${bybitError.options.category.toUpperCase()}` : "P2P_ADS_UNAVAILABLE",
+        category: bybitError?.options.category ?? "internal",
+        message: bybitError?.message ?? "Unable to retrieve your Bybit advertisements due to an internal error.",
+      },
     });
   }
 });

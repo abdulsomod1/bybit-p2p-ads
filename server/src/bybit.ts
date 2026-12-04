@@ -1,5 +1,20 @@
 import crypto from "node:crypto";
 import { config } from "./config.js";
+import { logger } from "./logger.js";
+
+export type BybitErrorCategory =
+  | "authentication"
+  | "permission"
+  | "ip_whitelist"
+  | "invalid_parameters"
+  | "timestamp"
+  | "rate_limit"
+  | "network"
+  | "timeout"
+  | "http"
+  | "api"
+  | "invalid_response"
+  | "configuration";
 
 export type BybitResponse = {
   retCode: number;
@@ -17,9 +32,16 @@ export class BybitRequestError extends Error {
   constructor(
     message: string,
     readonly options: {
+      category: BybitErrorCategory;
       retryable: boolean;
+      endpoint?: string;
+      requestId?: string;
       retCode?: number;
+      retMsg?: string;
       httpStatus?: number;
+      timestamp?: string;
+      recvWindow?: string;
+      latencyMs?: number;
       rateLimit?: BybitResponse["rateLimit"];
     },
   ) {
@@ -45,6 +67,83 @@ const NETWORK_ERROR_CODES = new Set([
   "ETIMEDOUT",
 ]);
 const RETRYABLE_API_CODES = new Set([10000, 10006, 10016, 10018]);
+
+function classifyApiError(retCode: number): BybitErrorCategory {
+  if ([10003, 10004, 10007].includes(retCode)) return "authentication";
+  if (retCode === 10005) return "permission";
+  if (retCode === 10010) return "ip_whitelist";
+  if (retCode === 10001) return "invalid_parameters";
+  if (retCode === 10002 || retCode === -1) return "timestamp";
+  if ([10006, 10018].includes(retCode)) return "rate_limit";
+  return "api";
+}
+
+function categoryLabel(category: BybitErrorCategory): string {
+  const labels: Record<BybitErrorCategory, string> = {
+    authentication: "authentication",
+    permission: "permission",
+    ip_whitelist: "IP whitelist",
+    invalid_parameters: "invalid parameters",
+    timestamp: "timestamp/receive-window",
+    rate_limit: "rate limit",
+    network: "network",
+    timeout: "network timeout",
+    http: "HTTP",
+    api: "API",
+    invalid_response: "response validation",
+    configuration: "configuration",
+  };
+  return labels[category];
+}
+
+function sanitizeMessage(message: string): string {
+  let safeMessage = message.replace(/[\r\n\t]+/g, " ").trim().slice(0, 500);
+  for (const secret of [config.bybitApiKey, config.bybitApiSecret]) {
+    if (secret) safeMessage = safeMessage.split(secret).join("[REDACTED]");
+  }
+  return safeMessage;
+}
+
+function makeErrorMessage(
+  category: BybitErrorCategory,
+  retCode?: number,
+  retMsg?: string,
+  fallback?: string,
+): string {
+  const codeText = retCode === undefined ? "" : ` (Bybit code ${retCode})`;
+  const detail = retMsg ? `: ${sanitizeMessage(retMsg)}` : fallback ? `: ${fallback}` : "";
+  const suggestions: Partial<Record<BybitErrorCategory, string>> = {
+    authentication: "verify the API key, secret, signing type, and mainnet/testnet host",
+    permission: "enable the required FiatP2P Advertising API permission",
+    ip_whitelist: "add this server's public IP address to the API key whitelist",
+    invalid_parameters: "check the documented endpoint parameters and values",
+    timestamp: "synchronize the server clock with NTP and check the receive window",
+  };
+  const suggestion = suggestions[category] ? ` ${suggestions[category]}.` : "";
+  return `Bybit ${categoryLabel(category)} error${codeText}${detail}.${suggestion}`;
+}
+
+function readEnvelope(text: string): BybitEnvelope | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    return value as BybitEnvelope;
+  } catch {
+    return undefined;
+  }
+}
+
+function readApiError(payload: BybitEnvelope | undefined): {
+  retCode?: number;
+  retMsg?: string;
+} {
+  const rawCode = payload?.retCode ?? payload?.ret_code;
+  const rawMessage = payload?.retMsg ?? payload?.ret_msg;
+  return {
+    ...(typeof rawCode === "number" && Number.isInteger(rawCode) ? { retCode: rawCode } : {}),
+    ...(typeof rawMessage === "string" ? { retMsg: sanitizeMessage(rawMessage) } : {}),
+  };
+}
 
 function readRateLimit(response: Response): BybitResponse["rateLimit"] {
   const parseHeader = (name: string): number | null => {
@@ -85,9 +184,16 @@ export async function bybitRequest(
   params: Record<string, unknown> = {},
   timeoutMs = 10_000,
 ): Promise<BybitResponse> {
+  if (Boolean(config.bybitApiKey) !== Boolean(config.bybitApiSecret)) {
+    throw new BybitRequestError(
+      "Bybit configuration error: set both BYBIT_API_KEY and BYBIT_API_SECRET.",
+      { category: "configuration", retryable: false, endpoint: path },
+    );
+  }
   const timestamp = String(Date.now());
   const recvWindow = "5000";
   const url = new URL(path, `${config.bybitBaseUrl}/`);
+  const requestId = crypto.randomUUID();
   let body = "";
   let signature = "";
 
@@ -121,31 +227,106 @@ export async function bybitRequest(
         "X-BAPI-TIMESTAMP": timestamp,
         "X-BAPI-SIGN-TYPE": "2",
         "X-BAPI-RECV-WINDOW": recvWindow,
+        "cdn-request-id": requestId,
       },
       body: method === "POST" ? body : undefined,
       signal: controller.signal,
     });
     const rateLimit = readRateLimit(response);
+    const responseText = await response.text();
+    const payload = readEnvelope(responseText);
+    const apiError = readApiError(payload);
     if (!response.ok) {
-      throw new BybitRequestError(`Bybit HTTP ${response.status}`, {
-        retryable: response.status === 429 || response.status >= 500,
-        httpStatus: response.status,
-        rateLimit,
-      });
+      const category = apiError.retCode === undefined
+        ? response.status === 401 ? "authentication" : "http"
+        : classifyApiError(apiError.retCode);
+      throw new BybitRequestError(
+        makeErrorMessage(category, apiError.retCode, apiError.retMsg, `HTTP ${response.status}`),
+        {
+          category,
+          retryable: response.status === 429
+            || response.status >= 500
+            || (apiError.retCode !== undefined && RETRYABLE_API_CODES.has(apiError.retCode)),
+          endpoint: path,
+          requestId,
+          ...apiError,
+          httpStatus: response.status,
+          timestamp,
+          recvWindow,
+          latencyMs: Date.now() - startedAt,
+          rateLimit,
+        },
+      );
     }
-    const payload = await response.json() as BybitEnvelope;
+    if (!payload) {
+      throw new BybitRequestError(
+        makeErrorMessage("invalid_response", undefined, undefined, "Bybit returned non-JSON data"),
+        {
+          category: "invalid_response",
+          retryable: false,
+          endpoint: path,
+          requestId,
+          httpStatus: response.status,
+          timestamp,
+          recvWindow,
+          latencyMs: Date.now() - startedAt,
+          rateLimit,
+        },
+      );
+    }
     const retCode = payload.retCode ?? payload.ret_code;
     const retMsg = payload.retMsg ?? payload.ret_msg;
     if (typeof retCode !== "number" || !Number.isInteger(retCode)
-      || typeof retMsg !== "string" || payload.result === undefined) {
-      throw new BybitRequestError("Bybit returned an invalid response", { retryable: false, rateLimit });
+      || typeof retMsg !== "string") {
+      throw new BybitRequestError(
+        makeErrorMessage("invalid_response", undefined, undefined, "retCode or retMsg is missing"),
+        {
+          category: "invalid_response",
+          retryable: false,
+          endpoint: path,
+          requestId,
+          httpStatus: response.status,
+          timestamp,
+          recvWindow,
+          latencyMs: Date.now() - startedAt,
+          rateLimit,
+        },
+      );
     }
     if (retCode !== 0) {
-      throw new BybitRequestError(`Bybit API ${retCode}: ${retMsg}`, {
-        retryable: RETRYABLE_API_CODES.has(retCode),
-        retCode,
-        rateLimit,
-      });
+      const category = classifyApiError(retCode);
+      throw new BybitRequestError(
+        makeErrorMessage(category, retCode, retMsg),
+        {
+          category,
+          retryable: RETRYABLE_API_CODES.has(retCode),
+          endpoint: path,
+          requestId,
+          retCode,
+          retMsg: sanitizeMessage(retMsg),
+          httpStatus: response.status,
+          timestamp,
+          recvWindow,
+          latencyMs: Date.now() - startedAt,
+          rateLimit,
+        },
+      );
+    }
+    if (payload.result === undefined) {
+      throw new BybitRequestError(
+        makeErrorMessage("invalid_response", undefined, undefined, "result is missing from a successful response"),
+        {
+          category: "invalid_response",
+          retryable: false,
+          endpoint: path,
+          requestId,
+          httpStatus: response.status,
+          timestamp,
+          recvWindow,
+          latencyMs: Date.now() - startedAt,
+          rateLimit,
+        },
+      );
     }
     return {
       retCode,
@@ -155,19 +336,91 @@ export async function bybitRequest(
       rateLimit,
     };
   } catch (error) {
-    if (error instanceof BybitRequestError) throw error;
+    if (error instanceof BybitRequestError) {
+      logger.error({
+        endpoint: error.options.endpoint ?? path,
+        method,
+        requestId: error.options.requestId,
+        category: error.options.category,
+        retCode: error.options.retCode,
+        retMsg: error.options.retMsg,
+        httpStatus: error.options.httpStatus,
+        timestamp: error.options.timestamp,
+        recvWindow: error.options.recvWindow,
+        latencyMs: error.options.latencyMs ?? Date.now() - startedAt,
+        rateLimit: error.options.rateLimit,
+      }, "Bybit request failed");
+      throw error;
+    }
     if (error instanceof Error && error.name === "AbortError") {
-      throw new BybitRequestError(
-        `Bybit request to ${url.host} timed out after ${timeoutMs} ms. Check DNS and outbound HTTPS access.`,
-        { retryable: true },
+      const timeoutError = new BybitRequestError(
+        `Bybit network timeout after ${timeoutMs} ms. Check DNS and outbound HTTPS access.`,
+        {
+          category: "timeout",
+          retryable: true,
+          endpoint: path,
+          requestId,
+          timestamp,
+          recvWindow,
+          latencyMs: Date.now() - startedAt,
+        },
       );
+      logger.error({
+        endpoint: path,
+        method,
+        requestId,
+        category: timeoutError.options.category,
+        timeoutMs,
+        latencyMs: timeoutError.options.latencyMs,
+      }, "Bybit request failed");
+      throw timeoutError;
     }
 
     if (NETWORK_ERROR_CODES.has(getNetworkErrorCode(error) ?? "")) {
-      throw new BybitRequestError(
+      const networkError = new BybitRequestError(
         `Could not connect to Bybit at ${url.host}. Check DNS, firewall, or outbound HTTPS access.`,
-        { retryable: true },
+        {
+          category: "network",
+          retryable: true,
+          endpoint: path,
+          requestId,
+          timestamp,
+          recvWindow,
+          latencyMs: Date.now() - startedAt,
+        },
       );
+      logger.error({
+        endpoint: path,
+        method,
+        requestId,
+        category: networkError.options.category,
+        networkErrorCode: getNetworkErrorCode(error),
+        latencyMs: networkError.options.latencyMs,
+      }, "Bybit request failed");
+      throw networkError;
+    }
+
+    if (error instanceof SyntaxError) {
+      const invalidResponseError = new BybitRequestError(
+        makeErrorMessage("invalid_response", undefined, undefined, "Bybit response could not be parsed"),
+        {
+          category: "invalid_response",
+          retryable: false,
+          endpoint: path,
+          requestId,
+          timestamp,
+          recvWindow,
+          latencyMs: Date.now() - startedAt,
+        },
+      );
+      logger.error({
+        endpoint: path,
+        method,
+        requestId,
+        category: invalidResponseError.options.category,
+        latencyMs: invalidResponseError.options.latencyMs,
+      }, "Bybit request failed");
+      throw invalidResponseError;
     }
 
     throw error;

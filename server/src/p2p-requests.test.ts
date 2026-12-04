@@ -9,6 +9,8 @@ vi.mock("./bybit.js", () => {
     constructor(
       message: string,
       readonly options: {
+        category: "authentication" | "permission" | "ip_whitelist" | "invalid_parameters" | "timestamp"
+          | "rate_limit" | "network" | "timeout" | "http" | "api" | "invalid_response" | "configuration";
         retryable: boolean;
         retCode?: number;
         httpStatus?: number;
@@ -59,8 +61,8 @@ describe("P2P request retry policy", () => {
   });
 
   it.each([
-    ["rate limit", { retryable: true, retCode: 10006 }],
-    ["network timeout", { retryable: true }],
+    ["rate limit", { category: "rate_limit" as const, retryable: true, retCode: 10006 }],
+    ["network timeout", { category: "timeout" as const, retryable: true }],
   ])("retries a transient read after a %s response", async (_label, options) => {
     bybitRequestMock
       .mockRejectedValueOnce(new BybitRequestError("temporary failure", options))
@@ -72,16 +74,42 @@ describe("P2P request retry policy", () => {
 
   it("does not retry authentication failures", async () => {
     bybitRequestMock.mockRejectedValue(
-      new BybitRequestError("permission denied", { retryable: false, retCode: 10005 }),
+      new BybitRequestError("permission denied", {
+        category: "permission",
+        retryable: false,
+        retCode: 10005,
+      }),
     );
 
     await expect(fetchOwnAds("BTC", "0")).rejects.toThrow("permission denied");
     expect(bybitRequestMock).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects malformed or mismatched own-ad data before processing it", async () => {
+    bybitRequestMock.mockResolvedValue({
+      ...successResponse,
+      result: {
+        count: 1,
+        items: [{
+          id: "123",
+          tokenId: "USDT",
+          currencyId: "NGN",
+          side: "0",
+          price: "100",
+          status: 10,
+        }],
+      },
+    });
+
+    await expect(fetchOwnAds("BTC", "0")).rejects.toMatchObject({
+      options: { category: "invalid_response", retryable: false },
+      message: expect.stringContaining("response validation"),
+    });
+  });
+
   it("does not retry an advertisement update after an ambiguous failure", async () => {
     bybitRequestMock.mockRejectedValue(
-      new BybitRequestError("request timed out", { retryable: true }),
+      new BybitRequestError("request timed out", { category: "timeout", retryable: true }),
     );
 
     await expect(updateP2PAd(updatePayload)).rejects.toThrow("request timed out");
@@ -91,6 +119,7 @@ describe("P2P request retry policy", () => {
   it("backs off and retries an explicitly rate-limited update response", async () => {
     bybitRequestMock
       .mockRejectedValueOnce(new BybitRequestError("too many visits", {
+        category: "rate_limit",
         retryable: true,
         retCode: 10006,
       }))

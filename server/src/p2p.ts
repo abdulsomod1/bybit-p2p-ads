@@ -212,14 +212,20 @@ export function calculateMinimumProfitablePrice(
 
 function assertP2PCredentials(): void {
   if (!config.bybitApiKey || !config.bybitApiSecret) {
-    throw new Error("BYBIT_API_KEY and BYBIT_API_SECRET are required for P2P API access");
+    throw new BybitRequestError(
+      "Bybit configuration error: BYBIT_API_KEY and BYBIT_API_SECRET are required for P2P API access.",
+      { category: "configuration", retryable: false },
+    );
   }
 }
 
 function validateP2PResult<T>(result: unknown, schema: z.ZodType<T>, endpoint: string): T {
   const parsed = schema.safeParse(result);
   if (!parsed.success) {
-    throw new Error(`Bybit P2P ${endpoint} returned an invalid response: ${parsed.error.message}`);
+    throw new BybitRequestError(
+      `Bybit response validation error: P2P ${endpoint} returned invalid data.`,
+      { category: "invalid_response", retryable: false, endpoint },
+    );
   }
   return parsed.data;
 }
@@ -309,6 +315,8 @@ async function p2pPostResponse(
         attempt: attempt + 1,
         retryDelayMs,
         retCode: error.options.retCode,
+        retMsg: error.options.retMsg,
+        category: error.options.category,
         httpStatus: error.options.httpStatus,
       }, explicitRateLimit
         ? "Retrying a rate-limited Bybit P2P request"
@@ -340,24 +348,44 @@ export async function fetchOwnAds(
   side: "0" | "1",
   metrics?: MutableP2PRequestMetrics,
 ): Promise<P2PAd[]> {
+  const endpoint = "/v5/p2p/item/personal/list";
   const firstPage = await p2pPost(
-    "/v5/p2p/item/personal/list",
+    endpoint,
     { tokenId, currencyId: "NGN", side, page: "1", size: String(ownAdsPageSize) },
     adListSchema,
     metrics,
   );
   if (firstPage.count > maximumPages) {
-    throw new Error(`Bybit returned too many own-ad pages (${firstPage.count})`);
+    throw new BybitRequestError(
+      "Bybit response validation error: the own-ad list contains an unsupported number of pages.",
+      { category: "invalid_response", retryable: false, endpoint },
+    );
   }
   const ads = [...firstPage.items];
   for (let page = 2; page <= firstPage.count; page += 1) {
     const nextPage = await p2pPost(
-      "/v5/p2p/item/personal/list",
+      endpoint,
       { tokenId, currencyId: "NGN", side, page: String(page), size: String(ownAdsPageSize) },
       adListSchema,
       metrics,
     );
     ads.push(...nextPage.items);
+  }
+  const invalidAd = ads.find((ad) =>
+    !ad.id.trim()
+    || ad.tokenId !== tokenId
+    || ad.currencyId !== "NGN"
+    || ad.side !== side
+    || !/^\d+(?:\.\d+)?$/.test(ad.price)
+    || !Number.isFinite(Number(ad.price))
+    || Number(ad.price) <= 0
+    || !Number.isInteger(ad.status),
+  );
+  if (invalidAd) {
+    throw new BybitRequestError(
+      `Bybit response validation error: an advertisement did not match the requested ${tokenId}/NGN market and side.`,
+      { category: "invalid_response", retryable: false, endpoint },
+    );
   }
   return ads;
 }
