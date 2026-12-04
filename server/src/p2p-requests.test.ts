@@ -30,7 +30,12 @@ vi.mock("./config.js", () => ({
 }));
 
 import { BybitRequestError } from "./bybit.js";
-import { fetchOwnAds, updateP2PAd, type P2PUpdatePayload } from "./p2p.js";
+import {
+  fetchCompetitorAds,
+  fetchOwnAds,
+  updateP2PAd,
+  type P2PUpdatePayload,
+} from "./p2p.js";
 
 const successResponse = {
   retCode: 0,
@@ -105,6 +110,60 @@ describe("P2P request retry policy", () => {
       options: { category: "invalid_response", retryable: false },
       message: expect.stringContaining("response validation"),
     });
+  });
+
+  it("accepts documented online ads without a status field", async () => {
+    bybitRequestMock.mockResolvedValue({
+      ...successResponse,
+      result: {
+        count: 1,
+        items: [{
+          id: "123",
+          userId: 456,
+          nickName: "seller",
+          tokenId: "BTC",
+          currencyId: "NGN",
+          side: 0,
+          price: "100",
+          lastQuantity: "1",
+          minAmount: "10",
+          maxAmount: "100",
+          payments: ["14"],
+          recentOrderNum: 0,
+          recentExecuteRate: 100,
+          isOnline: true,
+          lastLogoutTime: "0",
+          authTag: ["GA"],
+          paymentPeriod: 15,
+        }],
+      },
+    });
+
+    await expect(fetchCompetitorAds("BTC", "0")).resolves.toMatchObject([
+      { id: "123", status: 10 },
+    ]);
+    expect(bybitRequestMock).toHaveBeenCalledWith(
+      "POST",
+      "/v5/p2p/item/online",
+      { tokenId: "BTC", currencyId: "NGN", side: "0", page: "1", size: "300" },
+    );
+  });
+
+  it("reports safe validation paths for malformed online-ad responses", async () => {
+    bybitRequestMock.mockResolvedValue({
+      ...successResponse,
+      result: {
+        count: 1,
+        items: [{
+          tokenId: "USDT",
+          currencyId: "NGN",
+          side: 1,
+          price: "100",
+        }],
+      },
+    });
+
+    await expect(fetchCompetitorAds("USDT", "1")).rejects.toThrow("items.0.id (invalid_type)");
   });
 
   it("does not retry an advertisement update after an ambiguous failure", async () => {

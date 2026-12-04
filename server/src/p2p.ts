@@ -10,6 +10,7 @@ const countValue = z.union([
   z.number().int().nonnegative(),
   z.string().regex(/^\d+$/).transform(Number),
 ]);
+const adStatus = z.union([z.number(), z.string()]).transform(Number);
 
 const paymentTermSchema = z.object({
   id: z.string(),
@@ -28,7 +29,7 @@ const adSchema = z.object({
   paymentTerms: z.array(paymentTermSchema).optional(),
   authTag: z.array(z.string()).default([]),
   isOnline: z.boolean().optional(),
-  status: z.union([z.number(), z.string()]).transform(Number),
+  status: adStatus,
   recentOrderNum: z.union([z.number(), z.string()]).optional(),
   recentExecuteRate: z.union([z.number(), z.string()]).optional(),
   priceType: z.union([z.string(), z.number()]).transform(String).optional(),
@@ -45,6 +46,14 @@ const adSchema = z.object({
 const adListSchema = z.object({
   count: countValue,
   items: z.array(adSchema),
+});
+
+const onlineAdSchema = adSchema.extend({
+  status: adStatus.optional().default(10),
+});
+
+const onlineAdListSchema = adListSchema.extend({
+  items: z.array(onlineAdSchema),
 });
 
 const paymentSchema = z.object({
@@ -222,8 +231,20 @@ function assertP2PCredentials(): void {
 function validateP2PResult<T>(result: unknown, schema: z.ZodType<T>, endpoint: string): T {
   const parsed = schema.safeParse(result);
   if (!parsed.success) {
+    const validationIssues = parsed.error.issues.slice(0, 10).map((issue) => ({
+      path: issue.path.map(String).join(".") || "$",
+      code: issue.code,
+    }));
+    logger.warn({
+      endpoint,
+      issueCount: parsed.error.issues.length,
+      validationIssues,
+    }, "Bybit P2P response failed schema validation");
+    const issueSummary = validationIssues
+      .map((issue) => `${issue.path} (${issue.code})`)
+      .join(", ");
     throw new BybitRequestError(
-      `Bybit response validation error: P2P ${endpoint} returned invalid data.`,
+      `Bybit response validation error: P2P ${endpoint} returned invalid data${issueSummary ? `: ${issueSummary}` : ""}.`,
       { category: "invalid_response", retryable: false, endpoint },
     );
   }
@@ -398,7 +419,7 @@ export async function fetchP2POwnAds(metrics?: MutableP2PRequestMetrics): Promis
   ))).flat();
 }
 
-async function fetchCompetitorAds(
+export async function fetchCompetitorAds(
   tokenId: "BTC" | "USDT",
   side: "0" | "1",
   metrics?: MutableP2PRequestMetrics,
@@ -409,7 +430,7 @@ async function fetchCompetitorAds(
   const firstPage = await p2pPost(
     "/v5/p2p/item/online",
     { tokenId, currencyId: "NGN", side, page: "1", size: String(pageSize) },
-    adListSchema,
+    onlineAdListSchema,
     metrics,
   );
   const pageCount = Math.ceil(firstPage.count / pageSize);
@@ -421,7 +442,7 @@ async function fetchCompetitorAds(
     const nextPage = await p2pPost(
       "/v5/p2p/item/online",
       { tokenId, currencyId: "NGN", side, page: String(page), size: String(pageSize) },
-      adListSchema,
+      onlineAdListSchema,
       metrics,
     );
     ads.push(...nextPage.items);
