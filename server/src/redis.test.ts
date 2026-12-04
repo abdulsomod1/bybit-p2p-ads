@@ -23,7 +23,7 @@ vi.mock("ioredis", () => {
     eval = vi.fn(async () => [1, 1, -1] as [number, number, number]);
     quit = vi.fn(async () => "OK");
 
-    on(event: string, callback: (...args: any[]) => void) {
+    on(event: string, callback: (...args: unknown[]) => void) {
       if (event === "ready") {
         queueMicrotask(() => callback());
       }
@@ -31,7 +31,7 @@ vi.mock("ioredis", () => {
       return this;
     }
 
-    once(event: string, callback: (...args: any[]) => void) {
+    once(event: string, callback: (...args: unknown[]) => void) {
       if (event === "ready") {
         queueMicrotask(() => callback());
       }

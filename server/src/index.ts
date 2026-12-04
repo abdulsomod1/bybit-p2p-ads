@@ -36,7 +36,6 @@ import {
 import {
   disableTargetAd,
   getTargetAdState,
-  getActiveTargetAdId,
   TargetAdError,
   verifyAndSetTargetAd,
 } from "./target-ad.js";

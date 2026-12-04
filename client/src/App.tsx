@@ -8,7 +8,6 @@ import {
   P2PLiveStatus,
   PriceProposal,
   TargetAdState,
-  TargetAdvertisement,
 } from "./api";
 import { createSecureUuid } from "./uuid";
 

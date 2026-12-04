@@ -1,5 +1,4 @@
 import type { PoolClient } from "pg";
-import { config } from "./config.js";
 import { logger } from "./logger.js";
 import { pool } from "./db.js";
 import { fetchP2PAdDetails, fetchOwnAds, type P2PAd } from "./p2p.js";
