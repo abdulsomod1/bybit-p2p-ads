@@ -15,7 +15,16 @@ vi.mock("./p2p.js", () => ({
   fetchOwnAds: vi.fn(),
 }));
 import { fetchP2PAdDetails, fetchOwnAds } from "./p2p.js";
-import { getTargetAdState, verifyAndSetTargetAd, disableTargetAd, getActiveTargetAdId, isTargetAdUpdatePermitted } from "./target-ad.js";
+import {
+  getTargetAdState,
+  mapTargetAdVerificationFailure,
+  TargetAdError,
+  verifyAndSetTargetAd,
+  disableTargetAd,
+  getActiveTargetAdId,
+  isTargetAdUpdatePermitted,
+} from "./target-ad.js";
+import { BybitRequestError } from "./bybit.js";
 const r = (o = {}) => ({ id: "u", bybit_ad_id: "123456", asset: "USDT", fiat_currency: "NGN", current_price: "1500.00", is_active: true, verification_status: "verified", last_verified_at: new Date(), last_successful_update_at: null, created_at: new Date(), updated_at: new Date(), ...o });
 describe("Target Ad management",()=>{
   beforeEach(()=>vi.clearAllMocks());
@@ -54,6 +63,40 @@ describe("Target Ad management",()=>{
       mp.mockImplementation(async(q)=>{if(q.includes("target_advertisements"))return{rows:[r({is_active:false})]};return{rows:[{auto_repricing_enabled:false}]};});
       const state=await disableTargetAd("admin");
       expect(state.status).toBe("disabled");expect(state.targetAd?.isActive).toBe(false);
+    });
+  });
+});
+describe("Target ad verification error mapping", () => {
+  it("preserves safe Bybit category and message", () => {
+    const error = new BybitRequestError("Bybit permission error (Bybit code 10005)", {
+      category: "permission",
+      retryable: false,
+      retCode: 10005,
+    });
+
+    expect(mapTargetAdVerificationFailure(error)).toEqual({
+      statusCode: 502,
+      code: "BYBIT_PERMISSION",
+      category: "permission",
+      message: "Bybit permission error (Bybit code 10005)",
+    });
+  });
+
+  it("preserves expected target-ad validation errors", () => {
+    const error = new TargetAdError("Advertisement was not found", 404);
+
+    expect(mapTargetAdVerificationFailure(error)).toEqual({
+      statusCode: 404,
+      code: "TARGET_AD_VERIFICATION_FAILED",
+      message: "Advertisement was not found",
+    });
+  });
+
+  it("keeps unexpected failures generic for the client", () => {
+    expect(mapTargetAdVerificationFailure(new Error("database details"))).toEqual({
+      statusCode: 503,
+      code: "TARGET_AD_VERIFICATION_FAILED",
+      message: "Target ad verification failed",
     });
   });
 });

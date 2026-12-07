@@ -36,7 +36,7 @@ import {
 import {
   disableTargetAd,
   getTargetAdState,
-  TargetAdError,
+  mapTargetAdVerificationFailure,
   verifyAndSetTargetAd,
 } from "./target-ad.js";
 import {
@@ -74,6 +74,20 @@ app.use((req, res, next) => {
   });
   next();
 });
+
+function redactSensitiveValues(message: string): string {
+  let safeMessage = message.replace(/[\r\n\t]+/g, " ").trim().slice(0, 500);
+  for (const secret of [
+    config.bybitApiKey,
+    config.bybitApiSecret,
+    config.databaseUrl,
+    config.jwtSecret,
+    config.adminPassword,
+  ]) {
+    if (secret) safeMessage = safeMessage.split(secret).join("[REDACTED]");
+  }
+  return safeMessage;
+}
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -483,16 +497,24 @@ app.post("/api/p2p/target-ad/verify", requireAuth, requireRole("admin"), async (
     );
     res.json({ targetAd });
   } catch (error) {
-    if (error instanceof TargetAdError) {
-      res.status(error.statusCode).json({ error: { code: "TARGET_AD_VERIFICATION_FAILED", message: error.message } });
-      return;
-    }
+    const failure = mapTargetAdVerificationFailure(error);
+    const bybitError = error instanceof BybitRequestError ? error : undefined;
     logger.error({
       requestId: req.requestId,
       errorName: error instanceof Error ? error.name : "UnknownError",
+      errorMessage: error instanceof Error ? redactSensitiveValues(error.message) : undefined,
+      category: bybitError?.options.category,
+      endpoint: bybitError?.options.endpoint,
+      retCode: bybitError?.options.retCode,
+      httpStatus: bybitError?.options.httpStatus,
+      latencyMs: bybitError?.options.latencyMs,
     }, "Target ad verification failed");
-    res.status(503).json({
-      error: { code: "TARGET_AD_VERIFICATION_FAILED", message: "Target ad verification failed" },
+    res.status(failure.statusCode).json({
+      error: {
+        code: failure.code,
+        ...(failure.category ? { category: failure.category } : {}),
+        message: failure.message,
+      },
     });
   }
 });

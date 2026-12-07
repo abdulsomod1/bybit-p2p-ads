@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { logger } from "./logger.js";
 import { pool } from "./db.js";
+import { BybitRequestError, type BybitErrorCategory } from "./bybit.js";
 import { fetchP2PAdDetails, fetchOwnAds, type P2PAd } from "./p2p.js";
 
 export type TargetAdVerificationStatus =
@@ -84,6 +85,36 @@ export class TargetAdError extends Error {
     super(message);
     this.name = "TargetAdError";
   }
+}
+
+export type TargetAdVerificationFailure = {
+  statusCode: number;
+  code: string;
+  category?: BybitErrorCategory;
+  message: string;
+};
+
+export function mapTargetAdVerificationFailure(error: unknown): TargetAdVerificationFailure {
+  if (error instanceof TargetAdError) {
+    return {
+      statusCode: error.statusCode,
+      code: "TARGET_AD_VERIFICATION_FAILED",
+      message: error.message,
+    };
+  }
+  if (error instanceof BybitRequestError) {
+    return {
+      statusCode: 502,
+      code: `BYBIT_${error.options.category.toUpperCase()}`,
+      category: error.options.category,
+      message: error.message,
+    };
+  }
+  return {
+    statusCode: 503,
+    code: "TARGET_AD_VERIFICATION_FAILED",
+    message: "Target ad verification failed",
+  };
 }
 
 async function insertAuditEvent(
