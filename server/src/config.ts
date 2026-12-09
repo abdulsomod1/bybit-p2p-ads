@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 const configDirectory = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(configDirectory, "../../.env") });
 
+const nodeEnv = process.env.NODE_ENV ?? "development";
 const bybitBaseUrl = process.env.BYBIT_BASE_URL?.trim();
 const defaultBybitBaseUrl = process.env.BYBIT_TESTNET === "true"
   ? "https://api-testnet.bybit.com"
@@ -19,14 +20,14 @@ function requiredSecret(name: string): string {
 }
 
 export const config = {
-  nodeEnv: process.env.NODE_ENV ?? "development",
+  nodeEnv,
   port: Number(process.env.PORT ?? 4000),
   clientOrigin: process.env.CLIENT_ORIGIN ?? "http://localhost:5173",
   databaseUrl: process.env.DATABASE_URL ?? "",
   jwtSecret: process.env.JWT_SECRET ?? "development-only-secret-change-before-production",
   adminUsername: process.env.ADMIN_USERNAME ?? "admin",
   adminPassword: process.env.ADMIN_PASSWORD ?? "",
-  secureCookie: process.env.SESSION_COOKIE_SECURE === "true",
+  secureCookie: nodeEnv === "production" || process.env.SESSION_COOKIE_SECURE === "true",
   bybitApiKey: process.env.BYBIT_API_KEY ?? "",
   bybitApiSecret: process.env.BYBIT_API_SECRET ?? "",
   bybitTestnet: process.env.BYBIT_TESTNET === "true",

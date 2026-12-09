@@ -71,6 +71,16 @@ function App() {
   const [targetAdDraftId, setTargetAdDraftId] = useState("");
   const [targetAdInputError, setTargetAdInputError] = useState("");
 
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      setUser(null);
+      setPassword("");
+      setError("Your session expired. Please sign in again.");
+    };
+    window.addEventListener("bybit-p2p-session-expired", handleSessionExpired);
+    return () => window.removeEventListener("bybit-p2p-session-expired", handleSessionExpired);
+  }, []);
+
   const setOwnAdsWithDrafts = useCallback((ads: OwnP2PAd[]) => {
     setOwnAds(ads);
     setAdRepricingDrafts((previous) => {

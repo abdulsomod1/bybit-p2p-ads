@@ -2,15 +2,36 @@ export type ApiError = {
   error: { code: string; message: string };
 };
 
+export class ApiRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = "ApiRequestError";
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const response = await fetch(`/api${path}`, {
     ...init,
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...init?.headers },
+    headers,
   });
   if (!response.ok) {
-    const body = await response.json().catch(() => ({ error: { code: "REQUEST_FAILED", message: "Request failed" } })) as ApiError;
-    throw new Error(body.error.message);
+    const body = await response.json().catch(() => null) as {
+      error?: { code?: unknown; message?: unknown };
+    } | null;
+    const code = typeof body?.error?.code === "string" ? body.error.code : "REQUEST_FAILED";
+    const message = typeof body?.error?.message === "string" ? body.error.message : "Request failed";
+    if (response.status === 401 && path !== "/auth/login" && path !== "/auth/me"
+      && typeof window !== "undefined") {
+      window.dispatchEvent(new Event("bybit-p2p-session-expired"));
+    }
+    throw new ApiRequestError(message, response.status, code);
   }
   if (response.status === 204) return undefined as T;
   return await response.json() as T;

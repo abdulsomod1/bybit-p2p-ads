@@ -23,26 +23,21 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     res.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Authentication required" } });
     return;
   }
+  let decoded: string | jwt.JwtPayload;
   try {
-    const decoded = jwt.verify(token, config.jwtSecret, { issuer: "bybit-p2p-bot" });
-    if (typeof decoded !== "object") {
-      res.status(401).json({ error: { code: "INVALID_SESSION", message: "Session is invalid or expired" } });
-      return;
-    }
-    if (typeof decoded.username !== "string") {
-      res.status(401).json({ error: { code: "INVALID_SESSION", message: "Session is invalid or expired" } });
-      return;
-    }
-    if (decoded.role !== "admin" && decoded.role !== "operator" && decoded.role !== "viewer") {
-      res.status(401).json({ error: { code: "INVALID_SESSION", message: "Session is invalid or expired" } });
-      return;
-    }
-    const authUser: AuthUser = { username: decoded.username, role: decoded.role };
-    req.authUser = authUser;
-    next();
+    decoded = jwt.verify(token, config.jwtSecret, { issuer: "bybit-p2p-bot" });
   } catch {
     res.status(401).json({ error: { code: "INVALID_SESSION", message: "Session is invalid or expired" } });
+    return;
   }
+  if (typeof decoded !== "object"
+    || typeof decoded.username !== "string"
+    || (decoded.role !== "admin" && decoded.role !== "operator" && decoded.role !== "viewer")) {
+    res.status(401).json({ error: { code: "INVALID_SESSION", message: "Session is invalid or expired" } });
+    return;
+  }
+  req.authUser = { username: decoded.username, role: decoded.role };
+  next();
 }
 
 export function requireRole(...roles: AuthUser["role"][]) {

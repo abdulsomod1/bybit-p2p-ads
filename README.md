@@ -115,7 +115,7 @@ On a new, empty Docker data volume, the init script creates a non-superuser `byb
 
 ## Production configuration
 
-Set `NODE_ENV=production`, `PORT`, `CLIENT_ORIGIN`, `DATABASE_URL`, `JWT_SECRET`, `ADMIN_PASSWORD`, and optional Bybit credentials. Place TLS at a reverse proxy, restrict database and application ports, use a dedicated PostgreSQL account, and rotate credentials regularly.
+Set `NODE_ENV=production`, `PORT`, `CLIENT_ORIGIN`, `DATABASE_URL`, `JWT_SECRET`, `ADMIN_PASSWORD`, and optional Bybit credentials. Authentication uses an HttpOnly, SameSite session cookie; production always marks it Secure, so serve the application through its canonical HTTPS origin. The cookie expires after eight hours. Place TLS at a reverse proxy, restrict database and application ports, use a dedicated PostgreSQL account, and rotate credentials regularly.
 
 ## Backup and recovery
 
