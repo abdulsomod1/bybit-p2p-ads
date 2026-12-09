@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { logger } from "./logger.js";
 import { pool } from "./db.js";
-import { config } from "./config.js";
+import { config, MIN_P2P_SCAN_INTERVAL_MS } from "./config.js";
 import {
   ngnUnits,
   scanP2PMarket,
@@ -489,7 +489,10 @@ export function startP2PScanner(): () => void {
           .then((result) => {
             if (!stopped) {
               const intervalMs = Number(result.rows[0]?.scan_interval_ms ?? config.p2pScanIntervalMs);
-              const nextScanDelayMs = Math.max(0, intervalMs - (Date.now() - scanStartedAt));
+              const nextScanDelayMs = Math.max(
+                MIN_P2P_SCAN_INTERVAL_MS,
+                intervalMs - (Date.now() - scanStartedAt),
+              );
               timer = setTimeout(() => void run(), nextScanDelayMs);
             }
           })
@@ -497,7 +500,7 @@ export function startP2PScanner(): () => void {
             logger.error({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Could not read P2P scan interval");
             if (!stopped) {
               const nextScanDelayMs = Math.max(
-                0,
+                MIN_P2P_SCAN_INTERVAL_MS,
                 config.p2pScanIntervalMs - (Date.now() - scanStartedAt),
               );
               timer = setTimeout(() => void run(), nextScanDelayMs);

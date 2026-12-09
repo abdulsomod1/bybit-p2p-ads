@@ -20,12 +20,13 @@ vi.mock("./db.js", () => ({
 vi.mock("./config.js", () => ({
   config: {
     p2pAutoScanEnabled: true,
-    p2pScanIntervalMs: 5_000,
+    p2pScanIntervalMs: 500,
     p2pLargeChangeThresholdNgn: 600,
     p2pReferenceMaximumAgeDays: 30,
     bybitApiKey: "test-key",
     bybitApiSecret: "test-secret",
   },
+  MIN_P2P_SCAN_INTERVAL_MS: 500,
 }));
 
 vi.mock("./p2p.js", () => ({
@@ -221,7 +222,7 @@ describe("automatic P2P proposal execution", () => {
         return { rows: [] };
       }
       if (query.includes("SELECT scan_interval_ms")) {
-        return { rows: [{ scan_interval_ms: 5_000 }] };
+        return { rows: [{ scan_interval_ms: 500 }] };
       }
       if (query.includes("FROM public.p2p_live_control")) {
         return {
@@ -241,7 +242,7 @@ describe("automatic P2P proposal execution", () => {
       for (let index = 0; index < 20; index += 1) await Promise.resolve();
       expect(configurationReads).toBe(1);
 
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(500);
       for (let index = 0; index < 20; index += 1) await Promise.resolve();
       expect(configurationReads).toBe(2);
     } finally {

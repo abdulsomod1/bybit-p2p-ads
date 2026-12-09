@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { config } from "./config.js";
+import { config, MAX_P2P_SCAN_INTERVAL_MS, MIN_P2P_SCAN_INTERVAL_MS } from "./config.js";
 import { logger } from "./logger.js";
 import { pool } from "./db.js";
 import { BybitRequestError } from "./bybit.js";
@@ -505,8 +505,12 @@ export async function setP2PAutomaticRepricing(
   scanIntervalMs: number,
   requestId?: string,
 ): Promise<P2PLiveStatus> {
-  if (!Number.isSafeInteger(scanIntervalMs) || scanIntervalMs < 5_000 || scanIntervalMs > 300_000) {
-    throw new P2PLiveError("Scan interval must be between 5000 and 300000 milliseconds");
+  if (!Number.isSafeInteger(scanIntervalMs)
+    || scanIntervalMs < MIN_P2P_SCAN_INTERVAL_MS
+    || scanIntervalMs > MAX_P2P_SCAN_INTERVAL_MS) {
+    throw new P2PLiveError(
+      `Scan interval must be between ${MIN_P2P_SCAN_INTERVAL_MS} and ${MAX_P2P_SCAN_INTERVAL_MS} milliseconds`,
+    );
   }
   if (enabled) {
     if (!config.p2pAutoScanEnabled) {

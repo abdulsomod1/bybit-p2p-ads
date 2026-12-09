@@ -11,12 +11,13 @@ vi.mock("ioredis", () => {
     set = vi.fn(async () => "OK");
     hgetall = vi.fn(async () => ({}));
     hset = vi.fn(async () => 1);
-    expire = vi.fn(async () => 1);
+    pexpire = vi.fn(async () => 1);
+    pttl = vi.fn(async () => 500);
     ttl = vi.fn(async () => -1);
 
     multi = vi.fn(() => ({
       hset: vi.fn().mockReturnThis(),
-      expire: vi.fn().mockReturnThis(),
+      pexpire: vi.fn().mockReturnThis(),
       exec: vi.fn(async () => []),
     }));
 
@@ -50,7 +51,7 @@ vi.mock("./config.js", () => ({
   config: {
     redisEnabled: true,
     redisUrl: "redis://localhost:6379",
-    redisMarketDataTtlSec: 5,
+    redisMarketDataTtlSec: 0.5,
     bybitApiKey: "test-key",
     bybitApiSecret: "test-secret",
   },
@@ -84,6 +85,12 @@ describe("Redis integration", () => {
 
     expect(cached).not.toBeNull();
     expect(cached!.ads).toHaveLength(1);
+  });
+
+  it("uses millisecond Redis expiry for sub-second market cache TTLs", async () => {
+    await redis.setCachedMarketData("BTC", "NGN", "1", [{ id: "ad-1" }]);
+
+    expect(await redis.getCachedMarketData("BTC", "NGN", "1")).not.toBeNull();
   });
 
   it("separates different markets", async () => {

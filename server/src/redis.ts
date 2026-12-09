@@ -260,7 +260,7 @@ export async function getCachedMarketData(
 
       if (raw && raw.ads && raw.fetchedAt) {
 
-        const ttl = await redis.ttl(key);
+        const ttl = await redis.pttl(key);
 
         if (ttl > 0) {
 
@@ -312,7 +312,7 @@ export async function setCachedMarketData(
 
   const key = redisCacheKey(tokenId, currencyId, side);
 
-  const ttlSec = config.redisMarketDataTtlSec;
+  const ttlMs = Math.round(config.redisMarketDataTtlSec * 1_000);
 
   const fetchedAt = Date.now();
 
@@ -325,11 +325,8 @@ export async function setCachedMarketData(
       await redis
 
         .multi()
-
         .hset(key, "ads", JSON.stringify(ads), "fetchedAt", String(fetchedAt))
-
-        .expire(key, ttlSec)
-
+        .pexpire(key, ttlMs)
         .exec();
 
       return;
@@ -348,7 +345,7 @@ export async function setCachedMarketData(
 
   }
 
-  inMemoryCache.set(key, { data: payload, expiresAt: fetchedAt + ttlSec * 1_000 });
+  inMemoryCache.set(key, { data: payload, expiresAt: fetchedAt + ttlMs });
 
 }
 

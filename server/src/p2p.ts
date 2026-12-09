@@ -50,6 +50,10 @@ const adListSchema = z.object({
 
 const onlineAdSchema = adSchema.extend({
   status: adStatus.optional().default(10),
+  tradingPreferenceSet: z.record(z.string(), z.unknown())
+    .nullable()
+    .optional()
+    .transform((value) => value ?? undefined),
 });
 
 const onlineAdListSchema = adListSchema.extend({

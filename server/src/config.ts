@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 const configDirectory = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(configDirectory, "../../.env") });
 
+export const MIN_P2P_SCAN_INTERVAL_MS = 500;
+export const MAX_P2P_SCAN_INTERVAL_MS = 300_000;
+
 const nodeEnv = process.env.NODE_ENV ?? "development";
 const bybitBaseUrl = process.env.BYBIT_BASE_URL?.trim();
 const defaultBybitBaseUrl = process.env.BYBIT_TESTNET === "true"
@@ -33,7 +36,7 @@ export const config = {
   bybitTestnet: process.env.BYBIT_TESTNET === "true",
   bybitBaseUrl: (bybitBaseUrl || defaultBybitBaseUrl).replace(/\/$/, ""),
   redisUrl: process.env.REDIS_URL?.trim() ?? "",
-  redisMarketDataTtlSec: Number(process.env.REDIS_MARKET_DATA_TTL_SEC ?? 5),
+  redisMarketDataTtlSec: Number(process.env.REDIS_MARKET_DATA_TTL_SEC ?? 0.5),
   redisEnabled: process.env.REDIS_ENABLED !== "false" && Boolean(process.env.REDIS_URL?.trim()),
   p2pAutoScanEnabled: process.env.P2P_AUTO_SCAN !== "false",
   p2pScanIntervalMs: Number(process.env.P2P_SCAN_INTERVAL_MS ?? 5_000),
@@ -53,9 +56,9 @@ export const config = {
 
 export function validateProductionConfig(): void {
   if (!Number.isSafeInteger(config.p2pScanIntervalMs)
-    || config.p2pScanIntervalMs < 5_000
-    || config.p2pScanIntervalMs > 300_000) {
-    throw new Error("P2P_SCAN_INTERVAL_MS must be an integer between 5000 and 300000");
+    || config.p2pScanIntervalMs < MIN_P2P_SCAN_INTERVAL_MS
+    || config.p2pScanIntervalMs > MAX_P2P_SCAN_INTERVAL_MS) {
+    throw new Error(`P2P_SCAN_INTERVAL_MS must be an integer between ${MIN_P2P_SCAN_INTERVAL_MS} and ${MAX_P2P_SCAN_INTERVAL_MS}`);
   }
   if (!Number.isFinite(config.p2pLargeChangeThresholdNgn) || config.p2pLargeChangeThresholdNgn < 0) {
     throw new Error("P2P_LARGE_CHANGE_THRESHOLD_NGN must be a non-negative number");

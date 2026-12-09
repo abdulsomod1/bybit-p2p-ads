@@ -135,12 +135,13 @@ describe("P2P request retry policy", () => {
           lastLogoutTime: "0",
           authTag: ["GA"],
           paymentPeriod: 15,
+          tradingPreferenceSet: null,
         }],
       },
     });
 
     await expect(fetchCompetitorAds("BTC", "0")).resolves.toMatchObject([
-      { id: "123", status: 10 },
+      { id: "123", status: 10, tradingPreferenceSet: undefined },
     ]);
     expect(bybitRequestMock).toHaveBeenCalledWith(
       "POST",

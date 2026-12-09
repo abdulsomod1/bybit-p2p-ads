@@ -7,7 +7,12 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
-import { config, validateProductionConfig } from "./config.js";
+import {
+  config,
+  MAX_P2P_SCAN_INTERVAL_MS,
+  MIN_P2P_SCAN_INTERVAL_MS,
+  validateProductionConfig,
+} from "./config.js";
 import { logger } from "./logger.js";
 import { migrate, pool } from "./db.js";
 import { BybitRequestError, bybitRequest } from "./bybit.js";
@@ -242,7 +247,7 @@ app.post("/api/p2p/live/stop", requireAuth, requireRole("admin"), async (req, re
 app.post("/api/p2p/live/automatic", requireAuth, requireRole("admin"), async (req, res) => {
   const parsed = z.object({
     enabled: z.boolean(),
-    scanIntervalMs: z.number().int().min(5_000).max(300_000),
+    scanIntervalMs: z.number().int().min(MIN_P2P_SCAN_INTERVAL_MS).max(MAX_P2P_SCAN_INTERVAL_MS),
   }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({

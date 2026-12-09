@@ -49,6 +49,12 @@ function displayPrice(value: string): string {
   return value.includes(".") ? value.replace(/0+$/, "").replace(/\.$/, "") : value;
 }
 
+function formatScanInterval(intervalMs: number): string {
+  if (intervalMs < 1_000) return `${intervalMs} ms`;
+  const seconds = intervalMs / 1_000;
+  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} sec`;
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checking, setChecking] = useState(true);
@@ -393,7 +399,7 @@ function App() {
           <article><span>Operations</span><strong>{operations.length}</strong></article>
           <article><span>Average scan</span><strong>{automationMetrics?.latestScan.averageDurationMs ?? 0} ms</strong></article>
           <article><span>Average update</span><strong>{automationMetrics?.updates.averageUpdateDurationMs ?? 0} ms</strong></article>
-          <article><span>Current scan interval</span><strong>{Math.round((liveStatus?.scanIntervalMs ?? status?.p2pScanIntervalMs ?? 5_000) / 1000)} sec</strong></article>
+          <article><span>Current scan interval</span><strong>{formatScanInterval(liveStatus?.scanIntervalMs ?? status?.p2pScanIntervalMs ?? 5_000)}</strong></article>
           <article><span>Bybit API latency</span><strong>{automationMetrics?.latestScan.averageApiLatencyMs ?? 0} ms</strong></article>
           <article><span>Updates today</span><strong>{automationMetrics?.updates.updatedToday ?? 0}</strong></article>
           <article><span>Update failures</span><strong>{automationMetrics?.updates.failedToday ?? 0}</strong></article>
@@ -462,21 +468,21 @@ function App() {
               Scan interval (seconds)
               <input
                 type="number"
-                min={5}
+                min={0.5}
                 max={300}
-                step={1}
+                step={0.1}
                 value={scanIntervalDraft / 1000}
-                onChange={(event) => setScanIntervalDraft(Number(event.target.value) * 1000)}
+                onChange={(event) => setScanIntervalDraft(Math.round(Number(event.target.value) * 1000))}
               />
             </label>
             <button
               className="secondary"
               onClick={() => setAutomaticRepricing(Boolean(liveStatus?.automaticRepricingEnabled))}
-              disabled={busy !== "" || !liveStatus?.limitsConfigured}
+              disabled={busy !== ""}
             >
               Save interval
             </button>
-            <span>Minimum 5 seconds; scheduler never overlaps scans.</span>
+            <span>Minimum 0.5 seconds; scans never overlap and API requests remain paced to protect Bybit rate limits.</span>
           </div>
           <p>
             Live price range: {liveStatus?.limitsConfigured
@@ -666,7 +672,7 @@ function App() {
             {liveStatus?.automaticRepricingEnabled
               ? "Automatically enabled ads are repriced when a valid target passes their individual safety limits."
               : "Market scans are read-only; no ad changes are made until LIVE and automatic repricing are explicitly enabled."}
-            {" "}{status?.p2pAutoScanEnabled ? `Automatic scans run every ${Math.round((liveStatus?.scanIntervalMs ?? status.p2pScanIntervalMs ?? 5_000) / 1000)} seconds.` : "Automatic scans are disabled."}
+            {" "}{status?.p2pAutoScanEnabled ? `Automatic scans target every ${formatScanInterval(liveStatus?.scanIntervalMs ?? status.p2pScanIntervalMs ?? 5_000)}.` : "Automatic scans are disabled."}
             {" "}The target is the first returned Verified Advertiser (VA) ad that matches one of your ad's payment types; Bybit does not document the result ordering as a ranking guarantee.
           </p>
           <p>Changes greater than ₦{status?.p2pLargeChangeThresholdNgn ?? 600} are flagged. Large changes also generate a server warning.</p>
