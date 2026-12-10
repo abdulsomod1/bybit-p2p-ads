@@ -678,7 +678,12 @@ export async function scanP2PMarket(
   largeChangeThresholdNgn: number,
   repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
   referenceMaximumAgeDays: number,
-): Promise<{ proposals: P2PPriceProposal[]; metrics: P2PRequestMetrics }> {
+): Promise<{
+  proposals: P2PPriceProposal[];
+  metrics: P2PRequestMetrics;
+  marketAdCounts?: Record<string, number>;
+  ownAdsFetched?: number;
+}> {
   const markets = ["BTC", "USDT"] as const;
   const sides = ["0", "1"] as const;
   const metrics: MutableP2PRequestMetrics = {
@@ -698,6 +703,19 @@ export async function scanP2PMarket(
   const marketAdsByKey = new Map<string, P2PAd[]>();
 
   for (const result of marketResults) marketAdsByKey.set(result.key, result.ads);
+  const marketAdCounts = Object.fromEntries(
+    marketResults.map((result) => [result.key, result.ads.length]),
+  );
+  logger.info({
+    ownAdsFetched: ownAds.length,
+    marketAdCounts,
+    totalMarketAds: marketResults.reduce((sum, result) => sum + result.ads.length, 0),
+    requestCount: metrics.requestCount,
+    averageLatencyMs: metrics.requestCount
+      ? Math.round(metrics.totalLatencyMs / metrics.requestCount)
+      : 0,
+    rateLimitWarnings: metrics.rateLimitWarnings,
+  }, "P2P market data received");
   const proposals = buildP2PPriceProposals(
     ownAds,
     marketAdsByKey,
@@ -705,6 +723,13 @@ export async function scanP2PMarket(
     largeChangeThresholdNgn,
     referenceMaximumAgeDays,
   );
+  logger.info({
+    proposalCount: proposals.length,
+    largeChangeCount: proposals.filter((proposal) => proposal.largeChange).length,
+    repricingConfigsLoaded: repricingConfigs.size,
+    enabledRepricingConfigs: [...repricingConfigs.values()]
+      .filter((repricingConfig) => repricingConfig.enabled).length,
+  }, "P2P comparison completed");
   return {
     proposals,
     metrics: {
@@ -713,5 +738,7 @@ export async function scanP2PMarket(
         ? Math.round(metrics.totalLatencyMs / metrics.requestCount)
         : 0,
     },
+    marketAdCounts,
+    ownAdsFetched: ownAds.length,
   };
 }

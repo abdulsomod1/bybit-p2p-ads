@@ -41,9 +41,11 @@ vi.mock("./target-ad.js", () => ({
   getActiveTargetAdId: getActiveTargetAdIdMock,
 }));
 
+import { config } from "./config.js";
 import {
   clearAutomaticRepricingPause,
   configureAutomaticProposalHandler,
+  getP2PScannerStatus,
   scanAndStoreP2PProposals,
   startP2PScanner,
 } from "./p2p-monitor.js";
@@ -249,6 +251,107 @@ describe("automatic P2P proposal execution", () => {
       stop();
       clearAutomaticRepricingPause();
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("P2P scanner status tracking", () => {
+  beforeEach(() => {
+    getActiveTargetAdIdMock.mockResolvedValue("123");
+    poolQueryMock.mockReset();
+    clientQueryMock.mockReset();
+    scanP2PMarketMock.mockReset();
+  });
+
+  it("updates completion status and target-ad tracking after a successful scan", async () => {
+    configureDatabase(false);
+    const before = getP2PScannerStatus();
+    configureAutomaticProposalHandler(vi.fn(async () => ({
+      status: "updated" as const,
+      message: "Bybit accepted and verified the new advertisement price.",
+    })));
+
+    await scanAndStoreP2PProposals();
+
+    const status = getP2PScannerStatus();
+    expect(status.totalScansCompleted).toBe(before.totalScansCompleted + 1);
+    expect(status.lastScanStartedAt).not.toBeNull();
+    expect(status.lastScanCompletedAt).not.toBeNull();
+    expect(status.lastScanDurationMs).toBeGreaterThanOrEqual(0);
+    expect(status.lastScanProposalCount).toBe(1);
+    expect(status.totalProposalsRecorded).toBe(before.totalProposalsRecorded + 1);
+    expect(status.consecutiveFailures).toBe(0);
+    expect(status.lastScanError).toBeNull();
+    expect(status.lastTargetAdId).toBe("123");
+    expect(status.lastScanFailedAt).toBe(before.lastScanFailedAt);
+  });
+
+  it("records scan failures with the error message and a consecutive-failure counter", async () => {
+    poolQueryMock.mockImplementation(async () => {
+      throw new Error("database unavailable");
+    });
+
+    await expect(scanAndStoreP2PProposals()).rejects.toThrow("database unavailable");
+
+    const status = getP2PScannerStatus();
+    expect(status.lastScanFailedAt).not.toBeNull();
+    expect(status.lastScanError).toBe("database unavailable");
+    expect(status.consecutiveFailures).toBeGreaterThan(0);
+    expect(status.totalScansFailed).toBeGreaterThan(0);
+    expect(status.lastScanStartedAt).not.toBeNull();
+  });
+
+  it("marks the scheduler as stopped after the stop function is called", async () => {
+    vi.useFakeTimers();
+    poolQueryMock.mockImplementation(async (query: string) => {
+      if (query.includes("SELECT scan_interval_ms")) {
+        return { rows: [{ scan_interval_ms: 500 }] };
+      }
+      if (query.includes("FROM public.p2p_live_control")) {
+        return {
+          rows: [{ live_enabled: false, emergency_stopped: false, auto_repricing_enabled: false }],
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    clientQueryMock.mockResolvedValue({ rows: [], rowCount: 1 });
+    scanP2PMarketMock.mockResolvedValue({
+      proposals: [],
+      metrics: { requestCount: 0, totalLatencyMs: 0, averageLatencyMs: 0, rateLimitWarnings: 0 },
+    });
+
+    const stop = startP2PScanner();
+    try {
+      for (let index = 0; index < 20; index += 1) await Promise.resolve();
+      expect(getP2PScannerStatus().running).toBe(true);
+      expect(getP2PScannerStatus().configured).toBe(true);
+      expect(getP2PScannerStatus().startedAt).not.toBeNull();
+    } finally {
+      stop();
+      clearAutomaticRepricingPause();
+      vi.useRealTimers();
+    }
+
+    const status = getP2PScannerStatus();
+    expect(status.running).toBe(false);
+    expect(status.nextScanScheduledAt).toBeNull();
+  });
+
+  it("reports an unconfigured scanner when credentials are missing", () => {
+    poolQueryMock.mockImplementation(async () => ({ rows: [], rowCount: 1 }));
+    const originalKey = config.bybitApiKey;
+    const originalSecret = config.bybitApiSecret;
+    (config as { bybitApiKey: string }).bybitApiKey = "";
+    (config as { bybitApiSecret: string }).bybitApiSecret = "";
+    try {
+      const stop = startP2PScanner();
+      stop();
+      const status = getP2PScannerStatus();
+      expect(status.configured).toBe(false);
+      expect(status.running).toBe(false);
+    } finally {
+      (config as { bybitApiKey: string }).bybitApiKey = originalKey;
+      (config as { bybitApiSecret: string }).bybitApiSecret = originalSecret;
     }
   });
 });

@@ -6,6 +6,8 @@ import {
   P2PAdRepricingSettings,
   P2PAutomationMetrics,
   P2PLiveStatus,
+  P2PScannerStatus,
+  P2PScannerStatusResponse,
   PriceProposal,
   TargetAdState,
 } from "./api";
@@ -55,6 +57,17 @@ function formatScanInterval(intervalMs: number): string {
   return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} sec`;
 }
 
+function formatTimestamp(value: string | null | undefined): string {
+  return value ? new Date(value).toLocaleTimeString() : "Never";
+}
+
+function scannerStatusText(scanner: P2PScannerStatus | null, mode: "dry_run" | "live" | undefined): string {
+  if (!scanner) return "Loading...";
+  if (!scanner.configured && !scanner.running) return "Not started (check configuration)";
+  if (scanner.running) return mode === "live" ? "Running (LIVE mode)" : "Running (DRY-RUN)";
+  return "Stopped";
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checking, setChecking] = useState(true);
@@ -65,6 +78,7 @@ function App() {
   const [status, setStatus] = useState<ConfigStatus | null>(null);
   const [liveStatus, setLiveStatus] = useState<P2PLiveStatus | null>(null);
   const [automationMetrics, setAutomationMetrics] = useState<P2PAutomationMetrics | null>(null);
+  const [scannerStatus, setScannerStatus] = useState<P2PScannerStatusResponse | null>(null);
   const [scanIntervalDraft, setScanIntervalDraft] = useState(5_000);
   const [operations, setOperations] = useState<Operation[]>([]);
   const [ownAds, setOwnAds] = useState<OwnP2PAd[]>([]);
@@ -106,6 +120,7 @@ function App() {
       api.p2pAds(),
       api.p2pAutomationMetrics(),
       api.getTargetAdStatus(),
+      api.p2pScannerStatus(),
     ]);
     if (results[0].status === "fulfilled") setHealth(results[0].value);
     if (results[1].status === "fulfilled") setStatus(results[1].value);
@@ -121,6 +136,7 @@ function App() {
     }
     if (results[6].status === "fulfilled") setAutomationMetrics(results[6].value);
     if (results[7].status === "fulfilled") setTargetAdState(results[7].value);
+    if (results[8].status === "fulfilled") setScannerStatus(results[8].value);
     const failure = results.find((result) => result.status === "rejected");
     if (failure?.status === "rejected") {
       throw failure.reason instanceof Error ? failure.reason : new Error("Unable to load dashboard");
@@ -140,12 +156,19 @@ function App() {
   useEffect(() => {
     if (!user) return;
     const timer = window.setInterval(() => {
-      Promise.all([api.p2pProposals(), api.p2pLiveStatus(), api.p2pAutomationMetrics(), api.getTargetAdStatus()])
-        .then(([proposalResult, liveResult, metricsResult, targetAdResult]) => {
+      Promise.all([
+        api.p2pProposals(),
+        api.p2pLiveStatus(),
+        api.p2pAutomationMetrics(),
+        api.getTargetAdStatus(),
+        api.p2pScannerStatus(),
+      ])
+        .then(([proposalResult, liveResult, metricsResult, targetAdResult, scannerResult]) => {
           setProposals(proposalResult.proposals);
           setLiveStatus(liveResult);
           setAutomationMetrics(metricsResult);
           setTargetAdState(targetAdResult);
+          setScannerStatus(scannerResult);
         })
         .catch((reason: unknown) => setError(
           reason instanceof Error ? reason.message : "Unable to refresh repricing status",
@@ -397,6 +420,7 @@ function App() {
           <article><span>Database</span><strong>{status?.databaseConfigured ? "Configured" : "Missing"}</strong></article>
           <article><span>Bybit API</span><strong>{status?.bybitCredentialsConfigured ? (status.bybitTestnet ? "Testnet" : "Mainnet") : "Not configured"}</strong></article>
           <article><span>Operations</span><strong>{operations.length}</strong></article>
+          <article><span>Last scan</span><strong>{formatTimestamp(scannerStatus?.scanner.lastScanCompletedAt ?? automationMetrics?.latestScan.completedAt)}</strong></article>
           <article><span>Average scan</span><strong>{automationMetrics?.latestScan.averageDurationMs ?? 0} ms</strong></article>
           <article><span>Average update</span><strong>{automationMetrics?.updates.averageUpdateDurationMs ?? 0} ms</strong></article>
           <article><span>Current scan interval</span><strong>{formatScanInterval(liveStatus?.scanIntervalMs ?? status?.p2pScanIntervalMs ?? 5_000)}</strong></article>
@@ -406,11 +430,75 @@ function App() {
           <article><span>Rate-limit warnings</span><strong>{automationMetrics?.latestScan.rateLimitWarnings ?? 0}</strong></article>
           <article><span>Last confirmed update</span><strong>{automationMetrics?.updates.lastSuccessfulUpdateAt
             ? new Date(automationMetrics.updates.lastSuccessfulUpdateAt).toLocaleTimeString()
-            : "None"}</strong></article>
+            : (scannerStatus?.mode ?? liveStatus?.mode ?? "dry_run") === "live"
+              ? "None"
+              : "None (DRY-RUN)"}</strong></article>
         </section>
         <section className="panel">
           <div className="panel-head"><div><p className="eyebrow">Connectivity</p><h2>Bybit connection</h2></div><button className="primary" onClick={probe} disabled={busy === "probe"}>{busy === "probe" ? "Testing..." : "Test public API"}</button></div>
           <p>{status?.bybitCredentialsConfigured ? "Private credentials are configured. Money-moving actions must use explicit approval." : "No private credentials configured. Public connectivity testing is available."}</p>
+        </section>
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <p className="eyebrow">System status</p>
+              <h2>Component health</h2>
+            </div>
+          </div>
+          <div className="metrics">
+            <article>
+              <span>Bybit connection</span>
+              <strong>{status?.bybitCredentialsConfigured
+                ? (status.bybitTestnet ? "Configured (Testnet)" : "Configured (Mainnet)")
+                : "Not configured"}</strong>
+            </article>
+            <article>
+              <span>Target ad verification</span>
+              <strong>{targetAdState ? targetAdStatusLabel(targetAdState.status) : "Loading..."}</strong>
+            </article>
+            <article>
+              <span>Market scanner</span>
+              <strong className={scannerStatus?.scanner.running ? "success-text" : "warning-text"}>
+                {scannerStatusText(scannerStatus?.scanner ?? null, scannerStatus?.mode)}
+              </strong>
+            </article>
+            <article>
+              <span>Advertisement updates</span>
+              <strong>{scannerStatus?.mode === "live"
+                ? (scannerStatus.automaticRepricingEnabled ? "Automatic updates enabled" : "LIVE armed; Auto off")
+                : "DRY-RUN — no ad changes sent"}</strong>
+            </article>
+            <article>
+              <span>Scans completed</span>
+              <strong>{scannerStatus?.scanner.totalScansCompleted ?? 0}</strong>
+            </article>
+            <article>
+              <span>Consecutive scan failures</span>
+              <strong className={(scannerStatus?.scanner.consecutiveFailures ?? 0) > 0 ? "warning-text" : ""}>
+                {scannerStatus?.scanner.consecutiveFailures ?? 0}
+              </strong>
+            </article>
+            <article>
+              <span>Next scan scheduled</span>
+              <strong>{scannerStatus?.scanner.running
+                ? formatTimestamp(scannerStatus.scanner.nextScanScheduledAt)
+                : "—"}</strong>
+            </article>
+            <article>
+              <span>Target ad loaded by last scan</span>
+              <strong>{scannerStatus?.scanner.lastTargetAdId ?? "—"}</strong>
+            </article>
+          </div>
+          {scannerStatus?.scanner.lastScanError && (
+            <div className="alert error" role="status">
+              Last scan error: {scannerStatus.scanner.lastScanError}
+            </div>
+          )}
+          <p>
+            Connection, verification, scanner, and update status are tracked independently:
+            configured credentials, verified target ownership, the running scan scheduler, and
+            executed advertisement price updates are separate states.
+          </p>
         </section>
         <section className="panel">
           <div className="panel-head">
@@ -552,7 +640,9 @@ function App() {
                 <strong>
                   {targetAdState.targetAd.lastSuccessfulUpdateAt
                     ? new Date(targetAdState.targetAd.lastSuccessfulUpdateAt).toLocaleString()
-                    : "Never"}
+                    : (scannerStatus?.mode ?? liveStatus?.mode ?? "dry_run") === "live"
+                      ? "Never"
+                      : "Never (DRY-RUN: no live advertisement updates are executed)"}
                 </strong>
               </article>
             </div>

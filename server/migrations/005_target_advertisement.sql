@@ -58,7 +58,18 @@ CREATE INDEX IF NOT EXISTS idx_target_advertisements_created_at
 
 -- Grant necessary permissions to application role
 -- (Application uses 'bybit_app' role based on migration 001)
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.target_advertisements TO bybit_app;
+-- The role only exists in the docker-compose PostgreSQL instance; hosted
+-- databases such as Neon use a different owner role, so the grant is applied
+-- only when the role exists. Without this guard, migrations fail and the
+-- server cannot start on those databases.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bybit_app') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.target_advertisements TO bybit_app;
+  END IF;
+END
+$$;
+
 
 -- =============================================================================
 -- END MIGRATION 005

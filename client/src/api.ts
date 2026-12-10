@@ -71,6 +71,7 @@ export const api = {
     body: JSON.stringify(settings),
   }),
   p2pAutomationMetrics: () => request<P2PAutomationMetrics>("/p2p/automation/metrics"),
+  p2pScannerStatus: () => request<P2PScannerStatusResponse>("/p2p/scanner/status"),
   applyP2PProposal: (proposalId: string) =>
     request<{ adId: string; updatedPrice: string; apiResponse: unknown }>(`/p2p/proposals/${proposalId}/apply`, {
       method: "POST",
@@ -152,6 +153,34 @@ export type P2PAutomationMetrics = {
     lastSuccessfulUpdateAt: string | null;
     averageUpdateDurationMs: number;
   };
+};
+
+export type P2PScannerStatus = {
+  configured: boolean;
+  running: boolean;
+  startedAt: string | null;
+  scanIntervalMs: number | null;
+  lastScanStartedAt: string | null;
+  lastScanCompletedAt: string | null;
+  lastScanFailedAt: string | null;
+  lastScanDurationMs: number | null;
+  lastScanProposalCount: number | null;
+  lastScanError: string | null;
+  consecutiveFailures: number;
+  totalScansCompleted: number;
+  totalScansFailed: number;
+  totalProposalsRecorded: number;
+  lastTargetAdId: string | null;
+  nextScanScheduledAt: string | null;
+};
+
+export type P2PScannerStatusResponse = {
+  scanner: P2PScannerStatus;
+  mode: "dry_run" | "live";
+  emergencyStopped: boolean;
+  automaticRepricingEnabled: boolean;
+  configuredScanIntervalMs: number;
+  lastPersistedScanCompletedAt: string | null;
 };
 
 export type PriceProposal = {

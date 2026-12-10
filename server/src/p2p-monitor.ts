@@ -53,6 +53,73 @@ let automaticPauseReason: string | null = null;
 const automaticUpdateConcurrency = 2;
 const automaticAdsInFlight = new Set<string>();
 
+export type P2PScannerStatus = {
+  /** Configuration gates passed so the scheduler may run. */
+  configured: boolean;
+  /** The scheduler loop is active (started and not stopped). */
+  running: boolean;
+  /** When the scheduler loop was started (server boot or manual start). */
+  startedAt: string | null;
+  /** Effective interval used to schedule the next scan. */
+  scanIntervalMs: number | null;
+  lastScanStartedAt: string | null;
+  lastScanCompletedAt: string | null;
+  lastScanFailedAt: string | null;
+  lastScanDurationMs: number | null;
+  lastScanProposalCount: number | null;
+  lastScanError: string | null;
+  consecutiveFailures: number;
+  totalScansCompleted: number;
+  totalScansFailed: number;
+  totalProposalsRecorded: number;
+  /** Target advertisement loaded by the most recent scan cycle. */
+  lastTargetAdId: string | null;
+  nextScanScheduledAt: string | null;
+};
+
+const scannerStatus: P2PScannerStatus = {
+  configured: false,
+  running: false,
+  startedAt: null,
+  scanIntervalMs: null,
+  lastScanStartedAt: null,
+  lastScanCompletedAt: null,
+  lastScanFailedAt: null,
+  lastScanDurationMs: null,
+  lastScanProposalCount: null,
+  lastScanError: null,
+  consecutiveFailures: 0,
+  totalScansCompleted: 0,
+  totalScansFailed: 0,
+  totalProposalsRecorded: 0,
+  lastTargetAdId: null,
+  nextScanScheduledAt: null,
+};
+
+export function getP2PScannerStatus(): P2PScannerStatus {
+  return { ...scannerStatus };
+}
+
+function recordScanFailure(error: unknown): void {
+  scannerStatus.lastScanFailedAt = new Date().toISOString();
+  scannerStatus.lastScanError = error instanceof Error
+    ? error.message
+    : String(error);
+  scannerStatus.consecutiveFailures += 1;
+  scannerStatus.totalScansFailed += 1;
+}
+
+function recordScanCompletion(proposalCount: number, durationMs: number): void {
+  scannerStatus.lastScanCompletedAt = new Date().toISOString();
+  scannerStatus.lastScanDurationMs = durationMs;
+  scannerStatus.lastScanProposalCount = proposalCount;
+  scannerStatus.lastScanError = null;
+  scannerStatus.consecutiveFailures = 0;
+  scannerStatus.totalScansCompleted += 1;
+  scannerStatus.totalProposalsRecorded += proposalCount;
+}
+
+
 export function configureAutomaticProposalHandler(
   handler: (proposalId: string) => Promise<AutomaticOutcome>,
 ): void {
@@ -295,13 +362,30 @@ export function scanAndStoreP2PProposals(
   if (activeScan) return activeScan;
   const scanId = crypto.randomUUID();
   const startedAt = new Date();
-  activeScan = pool.query(
-    `SELECT ad_id, token_id, currency_id, side, enabled, reference_price,
-            minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
-            minimum_competitor_liquidity_ngn, min_recent_order_num,
-            min_recent_execute_rate, pricing_parameters_updated_at, pause_reason
-     FROM public.p2p_ad_repricing_configs`,
-  ).then(async (configResult) => {
+  scannerStatus.lastScanStartedAt = startedAt.toISOString();
+  logger.info({ scanId }, "P2P market scan started");
+  activeScan = Promise.all([
+    pool.query(
+      `SELECT ad_id, token_id, currency_id, side, enabled, reference_price,
+              minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
+              minimum_competitor_liquidity_ngn, min_recent_order_num,
+              min_recent_execute_rate, pricing_parameters_updated_at, pause_reason
+       FROM public.p2p_ad_repricing_configs`,
+    ),
+    getActiveTargetAdId().catch((error: unknown) => {
+      logger.warn({
+        scanId,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      }, "Could not load the configured target advertisement for this scan");
+      return null;
+    }),
+  ]).then(async ([configResult, targetAdId]) => {
+    scannerStatus.lastTargetAdId = targetAdId;
+    if (targetAdId) {
+      logger.info({ scanId, targetAdId }, "Target advertisement loaded by scanning worker");
+    } else {
+      logger.warn({ scanId }, "No active verified target advertisement is configured; ad updates are blocked");
+    }
     const now = Date.now();
     for (const row of configResult.rows) {
       if (!row.enabled) continue;
@@ -348,17 +432,19 @@ export function scanAndStoreP2PProposals(
       }]),
     );
     const scanResult = await scanP2PMarket(
-        config.p2pLargeChangeThresholdNgn,
-        repricingConfigs,
-        config.p2pReferenceMaximumAgeDays,
-      );
+      config.p2pLargeChangeThresholdNgn,
+      repricingConfigs,
+      config.p2pReferenceMaximumAgeDays,
+    );
     return {
-        proposals: scanResult.proposals,
-        metrics: scanResult.metrics,
+      proposals: scanResult.proposals,
+      metrics: scanResult.metrics,
+      marketAdCounts: scanResult.marketAdCounts ?? {},
+      ownAdsFetched: scanResult.ownAdsFetched ?? 0,
       repricingConfigs,
     };
   })
-    .then(async ({ proposals, metrics, repricingConfigs }) => {
+    .then(async ({ proposals, metrics, marketAdCounts, ownAdsFetched, repricingConfigs }) => {
       const durationMs = Date.now() - startedAt.getTime();
       const stored = await persistProposals(
         scanId,
@@ -369,7 +455,29 @@ export function scanAndStoreP2PProposals(
         metrics.averageLatencyMs,
         metrics.rateLimitWarnings,
       );
+      logger.info({
+        scanId,
+        durationMs,
+        proposalCount: stored.length,
+        largeChangeCount: stored.filter((proposal) => proposal.largeChange).length,
+        ownAdsFetched,
+        marketAdCounts,
+        apiCallCount: metrics.requestCount,
+        averageApiLatencyMs: metrics.averageLatencyMs,
+        rateLimitWarnings: metrics.rateLimitWarnings,
+        targetAdId: scannerStatus.lastTargetAdId,
+      }, "P2P market scan cycle completed");
       for (const proposal of stored) {
+        logger.info({
+          scanId,
+          tokenId: proposal.tokenId,
+          side: proposal.side,
+          ownAdId: proposal.ownAdId,
+          currentPrice: proposal.currentPrice,
+          competitorAdId: proposal.competitorAdId,
+          proposedPrice: proposal.proposedPrice,
+          priceDeltaNgn: proposal.priceDeltaNgn,
+        }, "P2P comparison result recorded");
         if (proposal.largeChange) {
           logger.warn({
             scanId,
@@ -382,6 +490,7 @@ export function scanAndStoreP2PProposals(
           }, "Large P2P price change calculated");
         }
       }
+      recordScanCompletion(stored.length, durationMs);
       const automaticRun = runAutomaticProposalUpdates(scanId, stored, repricingConfigs);
       if (waitForAutomaticUpdates) {
         await automaticRun;
@@ -397,6 +506,15 @@ export function scanAndStoreP2PProposals(
         });
       }
       return stored;
+    })
+    .catch((error: unknown) => {
+      logger.error({
+        scanId,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+        errorMessage: error instanceof Error ? error.message : String(error),
+      }, "P2P market scan cycle failed");
+      recordScanFailure(error);
+      throw error;
     })
     .finally(() => {
       activeScan = undefined;
@@ -467,13 +585,36 @@ export async function getP2PProposalById(id: string): Promise<StoredP2PProposal 
 }
 
 export function startP2PScanner(): () => void {
-  if (!config.p2pAutoScanEnabled || !config.bybitApiKey || !config.bybitApiSecret) {
-    logger.info({ enabled: config.p2pAutoScanEnabled }, "P2P dry-run scanner is not started; API credentials are required");
+  const notStartedReasons: string[] = [];
+  if (!config.p2pAutoScanEnabled) notStartedReasons.push("P2P_AUTO_SCAN is disabled");
+  if (!config.bybitApiKey || !config.bybitApiSecret) notStartedReasons.push("Bybit API credentials are missing");
+  if (notStartedReasons.length > 0) {
+    scannerStatus.configured = false;
+    scannerStatus.running = false;
+    logger.info({
+      enabled: config.p2pAutoScanEnabled,
+      credentialsConfigured: Boolean(config.bybitApiKey && config.bybitApiSecret),
+      reasons: notStartedReasons,
+    }, "P2P dry-run scanner is not started");
     return () => undefined;
   }
 
+  scannerStatus.configured = true;
+  scannerStatus.running = true;
+  scannerStatus.startedAt = new Date().toISOString();
+  logger.info({
+    configuredIntervalMs: config.p2pScanIntervalMs,
+    largeChangeThresholdNgn: config.p2pLargeChangeThresholdNgn,
+  }, "P2P dry-run scanner started");
+
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
+  const scheduleNext = (delayMs: number) => {
+    if (stopped) return;
+    scannerStatus.scanIntervalMs = delayMs;
+    scannerStatus.nextScanScheduledAt = new Date(Date.now() + delayMs).toISOString();
+    timer = setTimeout(() => void run(), delayMs);
+  };
   const run = async () => {
     const scanStartedAt = Date.now();
     try {
@@ -489,21 +630,19 @@ export function startP2PScanner(): () => void {
           .then((result) => {
             if (!stopped) {
               const intervalMs = Number(result.rows[0]?.scan_interval_ms ?? config.p2pScanIntervalMs);
-              const nextScanDelayMs = Math.max(
+              scheduleNext(Math.max(
                 MIN_P2P_SCAN_INTERVAL_MS,
                 intervalMs - (Date.now() - scanStartedAt),
-              );
-              timer = setTimeout(() => void run(), nextScanDelayMs);
+              ));
             }
           })
           .catch((error: unknown) => {
             logger.error({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Could not read P2P scan interval");
             if (!stopped) {
-              const nextScanDelayMs = Math.max(
+              scheduleNext(Math.max(
                 MIN_P2P_SCAN_INTERVAL_MS,
                 config.p2pScanIntervalMs - (Date.now() - scanStartedAt),
-              );
-              timer = setTimeout(() => void run(), nextScanDelayMs);
+              ));
             }
           });
       }
@@ -513,6 +652,9 @@ export function startP2PScanner(): () => void {
 
   return () => {
     stopped = true;
+    scannerStatus.running = false;
+    scannerStatus.nextScanScheduledAt = null;
+    logger.info({}, "P2P dry-run scanner stopped");
     if (timer) clearTimeout(timer);
   };
 }

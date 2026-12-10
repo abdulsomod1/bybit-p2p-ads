@@ -20,6 +20,7 @@ import { issueToken, requireAuth, requireRole } from "./auth.js";
 import {
   clearAutomaticRepricingPause,
   configureAutomaticProposalHandler,
+  getP2PScannerStatus,
   getRecentP2PProposals,
   pauseAutomaticRepricingForRuntimeFailure,
   scanAndStoreP2PProposals,
@@ -288,6 +289,31 @@ app.get("/api/p2p/automation/metrics", requireAuth, requireRole("admin"), async 
     }, "P2P repricing metrics lookup failed");
     res.status(503).json({
       error: { code: "METRICS_UNAVAILABLE", message: "P2P repricing metrics are unavailable" },
+    });
+  }
+});
+
+app.get("/api/p2p/scanner/status", requireAuth, requireRole("admin"), async (_req, res) => {
+  try {
+    const scanner = getP2PScannerStatus();
+    const [liveStatus, metrics] = await Promise.all([
+      getP2PLiveStatus(),
+      getP2PAutomationMetrics(),
+    ]);
+    res.json({
+      scanner,
+      mode: liveStatus.mode,
+      emergencyStopped: liveStatus.emergencyStopped,
+      automaticRepricingEnabled: liveStatus.automaticRepricingEnabled,
+      configuredScanIntervalMs: liveStatus.scanIntervalMs,
+      lastPersistedScanCompletedAt: metrics.latestScan.completedAt,
+    });
+  } catch (error) {
+    logger.error({
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    }, "P2P scanner status lookup failed");
+    res.status(503).json({
+      error: { code: "SCANNER_STATUS_UNAVAILABLE", message: "P2P scanner status is unavailable" },
     });
   }
 });
@@ -673,7 +699,12 @@ async function main(): Promise<void> {
   } else {
     logger.warn("DATABASE_URL is not configured; database migrations are skipped");
   }
-  const stopP2PScanner = config.databaseUrl ? startP2PScanner() : () => undefined;
+  const stopP2PScanner = config.databaseUrl
+    ? startP2PScanner()
+    : (() => {
+      logger.warn("DATABASE_URL is not configured; the P2P market scanner is not started");
+      return () => undefined;
+    })();
   const server = app.listen(config.port, () => {
     logger.info({ port: config.port }, "Server listening");
   });
