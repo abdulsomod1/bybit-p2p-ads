@@ -156,6 +156,36 @@ export async function resetP2PLiveModeAtStartup(): Promise<void> {
       auto_repricing_enabled: boolean;
     } | undefined;
     if (!row) throw new Error("P2P live control row is missing");
+    // Safety default: DRY-RUN after every restart. When P2P_RESUME_AUTO_REPRICING=true
+    // and the operator did not trigger an emergency STOP, LIVE mode and automatic
+    // repricing survive the restart so the bot resumes autonomously on a VPS reboot.
+    const resume = config.p2pResumeAutomaticRepricing && !row.emergency_stopped;
+    if (resume) {
+      await client.query(
+        `UPDATE public.p2p_live_control
+         SET scan_interval_ms = CASE
+               WHEN scan_interval_source = 'environment' THEN $1
+               ELSE scan_interval_ms
+             END,
+             updated_by = 'system',
+             updated_at = NOW()
+         WHERE id = 1`,
+        [config.p2pScanIntervalMs],
+      );
+      if (row.live_enabled || row.auto_repricing_enabled) {
+        await insertAuditEvent(client, undefined, "system", "p2p_live_mode_resumed", "success", {
+          reason: "P2P_RESUME_AUTO_REPRICING=true; live mode and automatic repricing resumed after restart",
+          liveEnabled: row.live_enabled,
+          automaticRepricingEnabled: row.auto_repricing_enabled,
+        });
+      }
+      await client.query("COMMIT");
+      logger.warn({
+        liveEnabled: row.live_enabled,
+        automaticRepricingEnabled: row.auto_repricing_enabled,
+      }, "P2P live mode and automatic repricing resumed after restart (P2P_RESUME_AUTO_REPRICING=true)");
+      return;
+    }
     await client.query(
       `UPDATE public.p2p_live_control
        SET live_enabled = FALSE,
@@ -597,70 +627,94 @@ export async function getP2PAutomationMetrics(): Promise<{
     apiCallCount: number;
     averageApiLatencyMs: number;
     averageDurationMs: number;
+    /** Average wall-clock gap between the last scan cycles: the real polling frequency. */
+    effectiveIntervalMs: number;
     rateLimitWarnings: number;
   };
   updates: {
     updatedToday: number;
     failedToday: number;
+    totalUpdated: number;
+    totalFailed: number;
     lastSuccessfulUpdateAt: string | null;
     averageUpdateDurationMs: number;
   };
 }> {
   const [scanResult, updateResult] = await Promise.all([
     pool.query(
-      `WITH recent AS (
-         SELECT started_at, completed_at, duration_ms, api_call_count,
-                average_api_latency_ms, rate_limit_warnings
-         FROM public.p2p_scan_runs
-         ORDER BY started_at DESC
-         LIMIT 20
-       )
-       SELECT MAX(completed_at) AS completed_at,
-              COALESCE((ARRAY_AGG(duration_ms ORDER BY started_at DESC))[1], 0) AS duration_ms,
-              COALESCE((ARRAY_AGG(api_call_count ORDER BY started_at DESC))[1], 0) AS api_call_count,
-              COALESCE((ARRAY_AGG(average_api_latency_ms ORDER BY started_at DESC))[1], 0) AS average_api_latency_ms,
-              COALESCE(AVG(duration_ms), 0)::integer AS average_duration_ms,
-              COALESCE(SUM(rate_limit_warnings), 0)::integer AS rate_limit_warnings
-       FROM recent`,
+      `SELECT started_at, completed_at, duration_ms, api_call_count,
+              average_api_latency_ms, rate_limit_warnings
+       FROM public.p2p_scan_runs
+       ORDER BY started_at DESC
+       LIMIT 21`,
     ),
     pool.query(
       `SELECT COUNT(*) FILTER (
-                WHERE action = 'p2p_live_ad_update_succeeded' AND actor = 'system:auto'
-              )::integer AS updated_today,
-              COUNT(*) FILTER (
-                WHERE action = 'p2p_live_ad_update_failed' AND actor = 'system:auto'
-              )::integer AS failed_today,
-              MAX(created_at) FILTER (
-                WHERE action = 'p2p_live_ad_update_succeeded' AND actor = 'system:auto'
-              ) AS last_successful_update_at,
-              COALESCE(AVG(NULLIF(details->>'durationMs', '')::numeric)
-                FILTER (
-                  WHERE action IN ('p2p_live_ad_update_succeeded', 'p2p_live_ad_update_failed')
-                    AND actor = 'system:auto'
-                ), 0)::integer
-                AS average_update_duration_ms
-       FROM public.audit_events
-       WHERE created_at >= NOW() - INTERVAL '1 day'`,
+                 WHERE action = 'p2p_live_ad_update_succeeded' AND actor = 'system:auto'
+                   AND created_at >= NOW() - INTERVAL '1 day'
+               )::integer AS updated_today,
+               COUNT(*) FILTER (
+                 WHERE action = 'p2p_live_ad_update_failed' AND actor = 'system:auto'
+                   AND created_at >= NOW() - INTERVAL '1 day'
+               )::integer AS failed_today,
+               COUNT(*) FILTER (
+                 WHERE action = 'p2p_live_ad_update_succeeded' AND actor = 'system:auto'
+               )::integer AS updated_total,
+               COUNT(*) FILTER (
+                 WHERE action = 'p2p_live_ad_update_failed' AND actor = 'system:auto'
+               )::integer AS failed_total,
+               MAX(created_at) FILTER (
+                 WHERE action = 'p2p_live_ad_update_succeeded' AND actor = 'system:auto'
+               ) AS last_successful_update_at,
+               COALESCE(AVG(NULLIF(details->>'durationMs', '')::numeric)
+                 FILTER (
+                   WHERE action IN ('p2p_live_ad_update_succeeded', 'p2p_live_ad_update_failed')
+                     AND actor = 'system:auto'
+                 ), 0)::integer
+                 AS average_update_duration_ms
+        FROM public.audit_events`,
     ),
   ]);
-  const scan = scanResult.rows[0];
+  const scanRows = scanResult.rows as {
+    started_at: Date | string;
+    completed_at: Date | string | null;
+    duration_ms: number;
+    api_call_count: number;
+    average_api_latency_ms: number;
+    rate_limit_warnings: number;
+  }[];
+  const latest = scanRows[0];
+  const toMillis = (value: Date | string): number => new Date(value).getTime();
+  let effectiveIntervalMs = 0;
+  if (scanRows.length >= 2) {
+    let gapTotal = 0;
+    for (let index = 0; index < scanRows.length - 1; index += 1) {
+      gapTotal += Math.max(0, toMillis(scanRows[index].started_at) - toMillis(scanRows[index + 1].started_at));
+    }
+    effectiveIntervalMs = Math.round(gapTotal / (scanRows.length - 1));
+  }
   const updates = updateResult.rows[0];
   return {
     latestScan: {
-      completedAt: scan.completed_at ? new Date(scan.completed_at as Date).toISOString() : null,
-      durationMs: Number(scan.duration_ms),
-      apiCallCount: Number(scan.api_call_count),
-      averageApiLatencyMs: Number(scan.average_api_latency_ms),
-      averageDurationMs: Number(scan.average_duration_ms),
-      rateLimitWarnings: Number(scan.rate_limit_warnings),
+      completedAt: latest?.completed_at ? new Date(latest.completed_at as Date).toISOString() : null,
+      durationMs: Number(latest?.duration_ms ?? 0),
+      apiCallCount: Number(latest?.api_call_count ?? 0),
+      averageApiLatencyMs: Number(latest?.average_api_latency_ms ?? 0),
+      averageDurationMs: scanRows.length
+        ? Math.round(scanRows.reduce((sum, row) => sum + Number(row.duration_ms ?? 0), 0) / scanRows.length)
+        : 0,
+      effectiveIntervalMs,
+      rateLimitWarnings: Number(latest?.rate_limit_warnings ?? 0),
     },
     updates: {
-      updatedToday: Number(updates.updated_today),
-      failedToday: Number(updates.failed_today),
-      lastSuccessfulUpdateAt: updates.last_successful_update_at
+      updatedToday: Number(updates?.updated_today ?? 0),
+      failedToday: Number(updates?.failed_today ?? 0),
+      totalUpdated: Number(updates?.updated_total ?? 0),
+      totalFailed: Number(updates?.failed_total ?? 0),
+      lastSuccessfulUpdateAt: updates?.last_successful_update_at
         ? new Date(updates.last_successful_update_at as Date).toISOString()
         : null,
-      averageUpdateDurationMs: Number(updates.average_update_duration_ms),
+      averageUpdateDurationMs: Number(updates?.average_update_duration_ms ?? 0),
     },
   };
 }
@@ -1121,6 +1175,9 @@ export async function applyP2PPriceProposal(
   requestId?: string,
 ): Promise<{ adId: string; updatedPrice: string; apiResponse: unknown }> {
   const adUpdateLock = await tryAcquireAdUpdateLock(proposalId, serverInstanceId);
+  if (!adUpdateLock.acquired) {
+    throw new P2PLiveError("Another update for this proposal is already running", 409);
+  }
   const limits = requireConfiguredLimits();
   const status = await getP2PLiveStatus();
   if (status.mode !== "live" || status.emergencyStopped) {

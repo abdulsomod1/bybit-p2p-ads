@@ -485,6 +485,10 @@ export type DistributedLock = {
 
   released: boolean;
 
+  /** True when the caller actually holds the lock. */
+
+  acquired: boolean;
+
 };
 
 const SCAN_LOCK_KEY = "p2p:lock:scan";
@@ -511,7 +515,7 @@ end
 
 export async function tryAcquireScanLock(instanceId: string): Promise<DistributedLock> {
 
-  const lock: DistributedLock = { key: SCAN_LOCK_KEY, instanceId, released: false };
+  const lock: DistributedLock = { key: SCAN_LOCK_KEY, instanceId, released: false, acquired: false };
 
   if (redis && redisAvailable) {
 
@@ -523,7 +527,7 @@ export async function tryAcquireScanLock(instanceId: string): Promise<Distribute
 
         logger.debug({ instanceId, ttlSec: SCAN_LOCK_TTL_SEC }, "Acquired distributed scan lock");
 
-        return lock;
+        return { ...lock, acquired: true };
 
       }
 
@@ -559,7 +563,7 @@ export async function tryAcquireScanLock(instanceId: string): Promise<Distribute
 
   logger.debug({ instanceId }, "Acquired in-memory scan lock (single-instance mode)");
 
-  return lock;
+  return { ...lock, acquired: true };
 
 }
 
@@ -617,7 +621,7 @@ export async function tryAcquireAdUpdateLock(
 
   const key = `${AD_UPDATE_LOCK_PREFIX}${adId}`;
 
-  const lock: DistributedLock = { key, instanceId, released: false };
+  const lock: DistributedLock = { key, instanceId, released: false, acquired: false };
 
   if (redis && redisAvailable) {
 
@@ -635,7 +639,7 @@ export async function tryAcquireAdUpdateLock(
 
         );
 
-        return lock;
+        return { ...lock, acquired: true };
 
       }
 
@@ -677,7 +681,7 @@ export async function tryAcquireAdUpdateLock(
 
   );
 
-  return lock;
+  return { ...lock, acquired: true };
 
 }
 

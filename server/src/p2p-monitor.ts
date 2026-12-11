@@ -8,7 +8,9 @@ import {
   type P2PAdRepricingConfig,
   type P2PPriceProposal,
 } from "./p2p.js";
-import { getActiveTargetAdId } from "./target-ad.js";
+import { getActiveTargetAd, getActiveTargetAdId, type ActiveTargetAd } from "./target-ad.js";
+import { releaseScanLock, serverInstanceId, tryAcquireScanLock, type DistributedLock } from "./redis.js";
+import type { P2PMarketScope } from "./p2p.js";
 
 export type StoredP2PProposal = P2PPriceProposal & {
   id: string;
@@ -52,6 +54,8 @@ let activeScan: Promise<StoredP2PProposal[]> | undefined;
 let automaticPauseReason: string | null = null;
 const automaticUpdateConcurrency = 2;
 const automaticAdsInFlight = new Set<string>();
+/** Last known market leader per `${tokenId}:NGN:${side}` for change detection. */
+const lastMarketLeaders = new Map<string, { adId: string; price: string }>();
 
 export type P2PScannerStatus = {
   /** Configuration gates passed so the scheduler may run. */
@@ -356,6 +360,58 @@ async function runAutomaticProposalUpdates(
   );
 }
 
+function resolveMarketScope(
+  targetAd: ActiveTargetAd | null,
+  repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
+): P2PMarketScope | undefined {
+  if (!targetAd?.asset) return undefined;
+  if (targetAd.asset !== "BTC" && targetAd.asset !== "USDT") return undefined;
+  const adRepricingConfig = repricingConfigs.get(targetAd.bybitAdId);
+  return {
+    tokenId: targetAd.asset,
+    ...(adRepricingConfig?.side === "0" || adRepricingConfig?.side === "1"
+      ? { side: adRepricingConfig.side }
+      : {}),
+  };
+}
+
+/** Logs when a new market leader appears or the leader's price moves. */
+function trackMarketLeaders(
+  proposals: readonly StoredP2PProposal[],
+  repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
+): void {
+  for (const proposal of proposals) {
+    const marketKey = `${proposal.tokenId}:NGN:${proposal.side}`;
+    const previous = lastMarketLeaders.get(marketKey);
+    if (!previous || previous.adId !== proposal.competitorAdId) {
+      logger.info({
+        marketKey,
+        previousAdId: previous?.adId ?? null,
+        competitorAdId: proposal.competitorAdId,
+        proposedPrice: proposal.proposedPrice,
+      }, previous ? "New market leader detected for P2P market" : "Market leader recorded for P2P market");
+    } else if (previous.price !== proposal.proposedPrice) {
+      logger.info({
+        marketKey,
+        competitorAdId: proposal.competitorAdId,
+        previousLeaderPrice: previous.price,
+        proposedPrice: proposal.proposedPrice,
+      }, "Market leader price changed");
+    }
+    const repricingConfig = repricingConfigs.get(proposal.ownAdId);
+    const offset = repricingConfig ? Number(repricingConfig.competitiveOffsetNgn) : 0;
+    const leaderPrice = Number.isFinite(offset)
+      ? (proposal.side === "1"
+        ? Number(proposal.proposedPrice) + offset
+        : Number(proposal.proposedPrice) - offset)
+      : Number(proposal.proposedPrice);
+    lastMarketLeaders.set(marketKey, {
+      adId: proposal.competitorAdId,
+      price: String(leaderPrice),
+    });
+  }
+}
+
 export function scanAndStoreP2PProposals(
   waitForAutomaticUpdates = true,
 ): Promise<StoredP2PProposal[]> {
@@ -372,17 +428,17 @@ export function scanAndStoreP2PProposals(
               min_recent_execute_rate, pricing_parameters_updated_at, pause_reason
        FROM public.p2p_ad_repricing_configs`,
     ),
-    getActiveTargetAdId().catch((error: unknown) => {
+    getActiveTargetAd().catch((error: unknown) => {
       logger.warn({
         scanId,
         errorName: error instanceof Error ? error.name : "UnknownError",
       }, "Could not load the configured target advertisement for this scan");
       return null;
     }),
-  ]).then(async ([configResult, targetAdId]) => {
-    scannerStatus.lastTargetAdId = targetAdId;
-    if (targetAdId) {
-      logger.info({ scanId, targetAdId }, "Target advertisement loaded by scanning worker");
+  ]).then(async ([configResult, targetAd]) => {
+    scannerStatus.lastTargetAdId = targetAd?.bybitAdId ?? null;
+    if (targetAd) {
+      logger.info({ scanId, targetAdId: targetAd.bybitAdId }, "Target advertisement loaded by scanning worker");
     } else {
       logger.warn({ scanId }, "No active verified target advertisement is configured; ad updates are blocked");
     }
@@ -431,10 +487,14 @@ export function scanAndStoreP2PProposals(
         pauseReason: row.pause_reason as string | null,
       }]),
     );
+    const marketScope = config.p2pScanTargetMarketOnly
+      ? resolveMarketScope(targetAd, repricingConfigs)
+      : undefined;
     const scanResult = await scanP2PMarket(
       config.p2pLargeChangeThresholdNgn,
       repricingConfigs,
       config.p2pReferenceMaximumAgeDays,
+      marketScope,
     );
     return {
       proposals: scanResult.proposals,
@@ -491,6 +551,7 @@ export function scanAndStoreP2PProposals(
         }
       }
       recordScanCompletion(stored.length, durationMs);
+      trackMarketLeaders(stored, repricingConfigs);
       const automaticRun = runAutomaticProposalUpdates(scanId, stored, repricingConfigs);
       if (waitForAutomaticUpdates) {
         await automaticRun;
@@ -617,14 +678,32 @@ export function startP2PScanner(): () => void {
   };
   const run = async () => {
     const scanStartedAt = Date.now();
+    let scanLock: DistributedLock | null = null;
     try {
+      // Distributed lock: only one scanner instance runs a cycle at a time. When
+      // another instance holds the lock this cycle is skipped, never overlapped.
+      scanLock = await tryAcquireScanLock(serverInstanceId);
+      if (!scanLock.acquired) {
+        logger.debug({ instanceId: serverInstanceId }, "Skipping scan cycle; another instance holds the scan lock");
+        return;
+      }
       await scanAndStoreP2PProposals(false);
     } catch (error) {
       logger.error({ err: error }, "P2P dry-run scan failed");
-      await pauseAutomaticRepricingForRuntimeFailure(
-        "Market scan or database persistence failed; re-enable automatic repricing after checking system health",
-      );
+      const failures = getP2PScannerStatus().consecutiveFailures;
+      if (failures >= config.p2pScanFailuresBeforePause) {
+        await pauseAutomaticRepricingForRuntimeFailure(
+          `Market scan failed ${failures} consecutive times`
+            + "(threshold P2P_SCAN_FAILURES_BEFORE_PAUSE); re-enable automatic repricing after checking system health",
+        );
+      } else {
+        logger.warn({
+          failures,
+          threshold: config.p2pScanFailuresBeforePause,
+        }, "Transient scan failure tolerated; automatic repricing stays enabled");
+      }
     } finally {
+      if (scanLock) await releaseScanLock(scanLock);
       if (!stopped) {
         void pool.query("SELECT scan_interval_ms FROM public.p2p_live_control WHERE id = 1")
           .then((result) => {

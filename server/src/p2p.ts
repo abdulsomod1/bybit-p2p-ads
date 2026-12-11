@@ -115,6 +115,45 @@ export type P2PAdRepricingConfig = {
   pauseReason?: string | null;
 };
 
+export type P2PMarketScope = {
+  tokenId: "BTC" | "USDT";
+  side?: "0" | "1";
+};
+
+let latestBybitRateLimitStatus: {
+  limit: number | null;
+  remaining: number | null;
+  resetAt: number | null;
+  observedAt: string | null;
+  endpoint: string | null;
+} = {
+  limit: null,
+  remaining: null,
+  resetAt: null,
+  observedAt: null,
+  endpoint: null,
+};
+
+/** Latest observed Bybit rate-limit headers for the dashboard. */
+export function getBybitRateLimitStatus(): typeof latestBybitRateLimitStatus {
+  return { ...latestBybitRateLimitStatus };
+}
+
+function observeRateLimit(
+  endpoint: string,
+  rateLimit: BybitResponse["rateLimit"] | undefined,
+): void {
+  if (!rateLimit) return;
+  if (rateLimit.limit === null && rateLimit.remaining === null && rateLimit.resetAt === null) return;
+  latestBybitRateLimitStatus = {
+    limit: rateLimit.limit,
+    remaining: rateLimit.remaining,
+    resetAt: rateLimit.resetAt,
+    observedAt: new Date().toISOString(),
+    endpoint,
+  };
+}
+
 export type P2PUpdatePayload = {
   id: string;
   priceType: string;
@@ -129,6 +168,7 @@ export type P2PUpdatePayload = {
   quantity: string;
   paymentPeriod: string;
 };
+
 
 const tradingPreferenceFields = [
   "hasUnPostAd",
@@ -299,6 +339,7 @@ async function p2pPostResponse(
     const startedAt = Date.now();
     try {
       const response = await bybitRequest("POST", endpoint, body);
+      observeRateLimit(endpoint, response.rateLimit);
       recordP2PRequest(metrics, response.latencyMs);
       if (response.rateLimit.remaining !== null && response.rateLimit.remaining <= 2) {
         if (metrics) metrics.rateLimitWarnings += 1;
@@ -317,6 +358,9 @@ async function p2pPostResponse(
       return response;
     } catch (error) {
       recordP2PRequest(metrics, Date.now() - startedAt);
+      if (error instanceof BybitRequestError) {
+        observeRateLimit(endpoint, error.options.rateLimit);
+      }
       if (error instanceof BybitRequestError && error.options.rateLimit?.remaining !== null
         && error.options.rateLimit?.remaining !== undefined
         && error.options.rateLimit.remaining <= 2) {
@@ -415,9 +459,12 @@ export async function fetchOwnAds(
   return ads;
 }
 
-export async function fetchP2POwnAds(metrics?: MutableP2PRequestMetrics): Promise<P2PAd[]> {
-  const markets = ["BTC", "USDT"] as const;
-  const sides = ["0", "1"] as const;
+export async function fetchP2POwnAds(
+  metrics?: MutableP2PRequestMetrics,
+  marketScope?: P2PMarketScope,
+): Promise<P2PAd[]> {
+  const markets: readonly ("BTC" | "USDT")[] = marketScope ? [marketScope.tokenId] : ["BTC", "USDT"];
+  const sides: readonly ("0" | "1")[] = marketScope?.side ? [marketScope.side] : ["0", "1"];
   return (await Promise.all(markets.flatMap((tokenId) =>
     sides.map((side) => fetchOwnAds(tokenId, side, metrics)),
   ))).flat();
@@ -587,6 +634,8 @@ export function buildP2PPriceProposals(
     const actualDelta = currentPrice > proposedPrice
       ? currentPrice - proposedPrice
       : proposedPrice - currentPrice;
+    // Price-change deduplication: no update is needed when prices already match.
+    if (actualDelta === 0n) continue;
     const estimatedProfit = ownAd.side === "1"
       ? proposedPrice - referencePrice
       : referencePrice - proposedPrice;
@@ -678,21 +727,22 @@ export async function scanP2PMarket(
   largeChangeThresholdNgn: number,
   repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
   referenceMaximumAgeDays: number,
+  marketScope?: P2PMarketScope,
 ): Promise<{
   proposals: P2PPriceProposal[];
   metrics: P2PRequestMetrics;
   marketAdCounts?: Record<string, number>;
   ownAdsFetched?: number;
 }> {
-  const markets = ["BTC", "USDT"] as const;
-  const sides = ["0", "1"] as const;
+  const markets: readonly ("BTC" | "USDT")[] = marketScope ? [marketScope.tokenId] : ["BTC", "USDT"];
+  const sides: readonly ("0" | "1")[] = marketScope?.side ? [marketScope.side] : ["0", "1"];
   const metrics: MutableP2PRequestMetrics = {
     requestCount: 0,
     totalLatencyMs: 0,
     rateLimitWarnings: 0,
   };
   const [ownAds, marketResults] = await Promise.all([
-    fetchP2POwnAds(metrics),
+    fetchP2POwnAds(metrics, marketScope),
     Promise.all(markets.flatMap((tokenId) =>
       sides.map(async (side) => ({
         key: `${tokenId}:NGN:${side}`,

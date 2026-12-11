@@ -145,11 +145,14 @@ export type P2PAutomationMetrics = {
     apiCallCount: number;
     averageApiLatencyMs: number;
     averageDurationMs: number;
+    effectiveIntervalMs: number;
     rateLimitWarnings: number;
   };
   updates: {
     updatedToday: number;
     failedToday: number;
+    totalUpdated: number;
+    totalFailed: number;
     lastSuccessfulUpdateAt: string | null;
     averageUpdateDurationMs: number;
   };
@@ -181,6 +184,35 @@ export type P2PScannerStatusResponse = {
   automaticRepricingEnabled: boolean;
   configuredScanIntervalMs: number;
   lastPersistedScanCompletedAt: string | null;
+  effectiveScanIntervalMs?: number;
+  targetAdvertisement?: {
+    bybitAdId: string;
+    currentPrice: string | null;
+    lastSuccessfulUpdateAt: string | null;
+    verificationStatus: string;
+    isActive: boolean;
+  } | null;
+  marketLeader?: {
+    competitorAdId: string;
+    competitorNickname: string;
+    competitorPrice: string;
+    observedAt: string;
+  } | null;
+  proposedNewPrice?: string | null;
+  updates?: {
+    totalUpdated: number;
+    totalFailed: number;
+    updatedToday: number;
+    failedToday: number;
+    lastSuccessfulUpdateAt: string | null;
+  };
+  bybitRateLimit?: {
+    limit: number | null;
+    remaining: number | null;
+    resetAt: number | null;
+    observedAt: string | null;
+    endpoint: string | null;
+  };
 };
 
 export type PriceProposal = {

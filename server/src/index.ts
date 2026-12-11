@@ -26,7 +26,8 @@ import {
   scanAndStoreP2PProposals,
   startP2PScanner,
 } from "./p2p-monitor.js";
-import { fetchP2POwnAds } from "./p2p.js";
+import { fetchP2POwnAds, getBybitRateLimitStatus } from "./p2p.js";
+import { executeBotOperation, type BotOperationRow } from "./operations.js";
 import {
   applyP2PPriceProposal,
   enableP2PLiveMode,
@@ -296,10 +297,14 @@ app.get("/api/p2p/automation/metrics", requireAuth, requireRole("admin"), async 
 app.get("/api/p2p/scanner/status", requireAuth, requireRole("admin"), async (_req, res) => {
   try {
     const scanner = getP2PScannerStatus();
-    const [liveStatus, metrics] = await Promise.all([
+    const [liveStatus, metrics, targetAd, recentProposals] = await Promise.all([
       getP2PLiveStatus(),
       getP2PAutomationMetrics(),
+      getTargetAdState().catch(() => null),
+      getRecentP2PProposals().catch(() => []),
     ]);
+    const targetAdId = targetAd?.configuredTargetAdId ?? null;
+    const targetProposal = recentProposals.find((proposal) => proposal.ownAdId === targetAdId) ?? null;
     res.json({
       scanner,
       mode: liveStatus.mode,
@@ -307,6 +312,34 @@ app.get("/api/p2p/scanner/status", requireAuth, requireRole("admin"), async (_re
       automaticRepricingEnabled: liveStatus.automaticRepricingEnabled,
       configuredScanIntervalMs: liveStatus.scanIntervalMs,
       lastPersistedScanCompletedAt: metrics.latestScan.completedAt,
+      effectiveScanIntervalMs: metrics.latestScan.effectiveIntervalMs,
+      targetAdvertisement: targetAd?.targetAd
+        ? {
+          bybitAdId: targetAd.targetAd.bybitAdId,
+          currentPrice: targetAd.targetAd.currentPrice,
+          lastSuccessfulUpdateAt: targetAd.targetAd.lastSuccessfulUpdateAt,
+          verificationStatus: targetAd.targetAd.verificationStatus,
+          isActive: targetAd.targetAd.isActive,
+        }
+        : null,
+      marketLeader: targetProposal
+        ? {
+          competitorAdId: targetProposal.competitorAdId,
+          competitorNickname: targetProposal.competitorNickname,
+          // With exact price matching (offset 0) the leader price equals the proposal target.
+          competitorPrice: targetProposal.proposedPrice,
+          observedAt: targetProposal.createdAt,
+        }
+        : null,
+      proposedNewPrice: targetProposal?.proposedPrice ?? null,
+      updates: {
+        totalUpdated: metrics.updates.totalUpdated,
+        totalFailed: metrics.updates.totalFailed,
+        updatedToday: metrics.updates.updatedToday,
+        failedToday: metrics.updates.failedToday,
+        lastSuccessfulUpdateAt: metrics.updates.lastSuccessfulUpdateAt,
+      },
+      bybitRateLimit: getBybitRateLimitStatus(),
     });
   } catch (error) {
     logger.error({
@@ -467,9 +500,12 @@ app.post("/api/p2p/scan", requireAuth, requireRole("admin"), p2pScanLimiter, asy
     });
   } catch (error) {
     logger.error({ err: error }, "P2P dry-run scan failed");
-    await pauseAutomaticRepricingForRuntimeFailure(
-      "Market scan failed; inspect Bybit connectivity and database health before re-enabling",
-    );
+    const failures = getP2PScannerStatus().consecutiveFailures;
+    if (failures >= config.p2pScanFailuresBeforePause) {
+      await pauseAutomaticRepricingForRuntimeFailure(
+        `Manual market scan failed ${failures} consecutive times; re-enable automatic repricing after checking system health`,
+      );
+    }
     const message = error instanceof Error ? error.message : "P2P market scan failed";
     res.status(502).json({ error: { code: "P2P_SCAN_FAILED", message } });
   } finally {
@@ -597,7 +633,14 @@ app.post("/api/operations", requireAuth, requireRole("admin", "operator"), async
       [idempotencyKey, parsed.data.operationType, req.authUser?.username],
     );
     if (created.rowCount) {
-      res.status(201).json({ operation: created.rows[0] });
+      // Execute immediately and persist the final status so operations never
+      // remain "pending" indefinitely.
+      const executed = await executeBotOperation(
+        created.rows[0] as BotOperationRow,
+        req.authUser?.username ?? null,
+        req.requestId,
+      );
+      res.status(201).json({ operation: executed });
       return;
     }
     const existing = await pool.query(

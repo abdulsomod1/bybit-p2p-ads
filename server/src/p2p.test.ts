@@ -404,6 +404,80 @@ describe("P2P dry-run price proposals", () => {
     }))).toBe(true);
   });
 
+  it("matches the competitor price exactly when the competitive offset is zero", () => {
+    const ownAd = makeAd({ id: "own-ad", userId: "me", side: "1", price: "1640000" });
+    const markets = new Map([["BTC:NGN:1", [makeAd({ id: "leader", side: "1", price: "1650000" })]]]);
+    const config = makeRepricingConfig("own-ad", {
+      side: "1",
+      referencePrice: "1500000",
+      minimumMarginPercent: "0",
+      competitiveOffsetNgn: "0",
+    });
+
+    const [proposal] = buildP2PPriceProposals(
+      [ownAd],
+      markets,
+      new Map([["own-ad", config]]),
+      600,
+      30,
+    );
+
+    // EXACT PRICE MATCHING: my ad must move to the competitor's exact price.
+    expect(proposal?.proposedPrice).toBe("1650000.00");
+    expect(proposal?.competitorAdId).toBe("leader");
+    expect(proposal?.priceDeltaNgn).toBe("10000.00");
+  });
+
+  it("follows the competitor price down and up with exact matching", () => {
+    const ownAd = makeAd({ id: "own-ad", userId: "me", side: "1", price: "1650000" });
+    const config = makeRepricingConfig("own-ad", {
+      side: "1",
+      referencePrice: "1500000",
+      minimumMarginPercent: "0",
+      competitiveOffsetNgn: "0",
+    });
+
+    const [downMove] = buildP2PPriceProposals(
+      [ownAd],
+      new Map([["BTC:NGN:1", [makeAd({ id: "leader", side: "1", price: "1645000" })]]]),
+      new Map([["own-ad", config]]),
+      600,
+      30,
+    );
+    expect(downMove?.proposedPrice).toBe("1645000.00");
+    expect(downMove?.priceDeltaNgn).toBe("5000.00");
+
+    const [upMove] = buildP2PPriceProposals(
+      [{ ...ownAd, price: "1645000" }],
+      new Map([["BTC:NGN:1", [makeAd({ id: "leader", side: "1", price: "1660000" })]]]),
+      new Map([["own-ad", config]]),
+      600,
+      30,
+    );
+    expect(upMove?.proposedPrice).toBe("1660000.00");
+    expect(upMove?.priceDeltaNgn).toBe("15000.00");
+  });
+
+  it("produces no proposal when my price already equals the competitor price", () => {
+    const ownAd = makeAd({ id: "own-ad", userId: "me", side: "1", price: "1650000" });
+    const config = makeRepricingConfig("own-ad", {
+      side: "1",
+      referencePrice: "1500000",
+      minimumMarginPercent: "0",
+      competitiveOffsetNgn: "0",
+    });
+
+    const proposals = buildP2PPriceProposals(
+      [ownAd],
+      new Map([["BTC:NGN:1", [makeAd({ id: "leader", side: "1", price: "1650000" })]]]),
+      new Map([["own-ad", config]]),
+      600,
+      30,
+    );
+    // Deduplication: identical prices require no update.
+    expect(proposals).toEqual([]);
+  });
+
   it("preserves the exact payment method IDs returned for the ad", () => {
     const ad = makeAd({
       id: "1234567890123456789",

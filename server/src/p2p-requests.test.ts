@@ -29,10 +29,17 @@ vi.mock("./config.js", () => ({
   config: { bybitApiKey: "test-key", bybitApiSecret: "test-secret" },
 }));
 
+vi.mock("./redis.js", () => ({
+  getCachedMarketData: async () => null,
+  setCachedMarketData: async () => undefined,
+}));
+
 import { BybitRequestError } from "./bybit.js";
 import {
   fetchCompetitorAds,
   fetchOwnAds,
+  getBybitRateLimitStatus,
+  scanP2PMarket,
   updateP2PAd,
   type P2PUpdatePayload,
 } from "./p2p.js";
@@ -192,3 +199,53 @@ describe("P2P request retry policy", () => {
     expect(bybitRequestMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("P2P market scanning scope and rate-limit status", () => {
+  beforeEach(() => {
+    bybitRequestMock.mockReset();
+  });
+
+  it("scans only the target advertisement's market when a scope is provided", async () => {
+    bybitRequestMock.mockImplementation(async (method: string, path: string) => {
+      const result = path === "/v5/p2p/item/personal/list"
+        ? { count: 0, items: [] }
+        : { count: 0, items: [] };
+      return {
+        retCode: 0,
+        retMsg: "OK",
+        result,
+        latencyMs: 1,
+        rateLimit: { limit: 10, remaining: 9, resetAt: null },
+      };
+    });
+
+    await scanP2PMarket(600, new Map(), 30, { tokenId: "BTC", side: "0" });
+
+    const bodies = bybitRequestMock.mock.calls.map(([, , body]) => body as { tokenId?: string; side?: string });
+    // Only BTC/NGN buy-side requests are issued; USDT and sell-side are never reached.
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) {
+      expect(body.tokenId).toBe("BTC");
+      expect(body.side).toBe("0");
+    }
+  });
+
+  it("exposes the latest observed Bybit rate-limit headers", async () => {
+    bybitRequestMock.mockResolvedValue({
+      retCode: 0,
+      retMsg: "OK",
+      result: { count: 0, items: [] },
+      latencyMs: 1,
+      rateLimit: { limit: 10, remaining: 3, resetAt: 1234 },
+    });
+
+    await fetchCompetitorAds("BTC", "0");
+
+    const status = getBybitRateLimitStatus();
+    expect(status.remaining).toBe(3);
+    expect(status.limit).toBe(10);
+    expect(status.observedAt).not.toBeNull();
+    expect(status.endpoint).toBe("/v5/p2p/item/online");
+  });
+});
+

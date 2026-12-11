@@ -25,6 +25,8 @@ vi.mock("./config.js", () => ({
     p2pReferenceMaximumAgeDays: 30,
     bybitApiKey: "test-key",
     bybitApiSecret: "test-secret",
+    p2pScanFailuresBeforePause: 3,
+    p2pScanTargetMarketOnly: false,
   },
   MIN_P2P_SCAN_INTERVAL_MS: 500,
 }));
@@ -38,6 +40,11 @@ vi.mock("./p2p.js", () => ({
 }));
 
 vi.mock("./target-ad.js", () => ({
+  getActiveTargetAd: vi.fn(async () => ({
+    bybitAdId: "123",
+    asset: "BTC",
+    fiatCurrency: "NGN",
+  })),
   getActiveTargetAdId: getActiveTargetAdIdMock,
 }));
 
@@ -352,6 +359,65 @@ describe("P2P scanner status tracking", () => {
     } finally {
       (config as { bybitApiKey: string }).bybitApiKey = originalKey;
       (config as { bybitApiSecret: string }).bybitApiSecret = originalSecret;
+    }
+  });
+});
+
+
+describe("P2P scanner resilience after transient failures", () => {
+  beforeEach(() => {
+    getActiveTargetAdIdMock.mockResolvedValue("123");
+    poolQueryMock.mockReset();
+    clientQueryMock.mockReset();
+    scanP2PMarketMock.mockReset();
+  });
+
+  it("tolerates transient failures and pauses automatic repricing only at the threshold", async () => {
+    vi.useFakeTimers();
+    let configReads = 0;
+    let pauseUpdates = 0;
+    poolQueryMock.mockImplementation(async (query: string) => {
+      if (query.includes("FROM public.p2p_ad_repricing_configs")) {
+        configReads += 1;
+        throw new Error("temporary database error");
+      }
+      if (query.includes("auto_repricing_enabled = FALSE")) {
+        pauseUpdates += 1;
+      }
+      if (query.includes("SELECT scan_interval_ms")) {
+        return { rows: [{ scan_interval_ms: 500 }] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    clientQueryMock.mockResolvedValue({ rows: [], rowCount: 1 });
+    scanP2PMarketMock.mockResolvedValue({
+      proposals: [],
+      metrics: { requestCount: 0, totalLatencyMs: 0, averageLatencyMs: 0, rateLimitWarnings: 0 },
+    });
+
+    const stop = startP2PScanner();
+    try {
+      const settle = async () => {
+        for (let index = 0; index < 30; index += 1) await Promise.resolve();
+      };
+      await settle();
+      expect(getP2PScannerStatus().consecutiveFailures).toBe(1);
+      expect(pauseUpdates).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(500);
+      await settle();
+      expect(getP2PScannerStatus().consecutiveFailures).toBe(2);
+      expect(pauseUpdates).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(500);
+      await settle();
+      expect(getP2PScannerStatus().consecutiveFailures).toBe(3);
+      // Reaching the configured threshold pauses automatic repricing in the DB.
+      expect(pauseUpdates).toBeGreaterThan(0);
+    } finally {
+      stop();
+      clearAutomaticRepricingPause();
+      vi.useRealTimers();
     }
   });
 });

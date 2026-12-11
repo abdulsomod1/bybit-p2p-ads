@@ -52,6 +52,18 @@ export const config = {
       ?? Math.max(Number(process.env.P2P_SCAN_INTERVAL_MS ?? 5_000) * 3, 15_000),
   ),
   p2pReferenceMaximumAgeDays: Number(process.env.P2P_REFERENCE_MAX_AGE_DAYS ?? 30),
+  // Resume LIVE mode + automatic repricing after a restart when they were enabled
+  // before shutdown. DRY-RUN remains the default safety mode when false.
+  p2pResumeAutomaticRepricing: process.env.P2P_RESUME_AUTO_REPRICING === "true",
+  // Transient scan failures are tolerated until this many consecutive cycles fail
+  // before automatic repricing is paused in the database.
+  p2pScanFailuresBeforePause: Number(process.env.P2P_SCAN_FAILURES_BEFORE_PAUSE ?? 3),
+  // Default minimum margin percent used when a target advertisement is verified and
+  // no repricing configuration exists yet. "0" = exact-match following is permitted.
+  p2pDefaultMinimumMarginPercent: process.env.P2P_DEFAULT_MIN_MARGIN_PERCENT?.trim() || "0",
+  // When true the scanner only polls the target advertisement's market each cycle,
+  // which is the fastest Bybit-compliant polling strategy.
+  p2pScanTargetMarketOnly: process.env.P2P_SCAN_TARGET_MARKET_ONLY !== "false",
 };
 
 export function validateProductionConfig(): void {
@@ -82,6 +94,14 @@ export function validateProductionConfig(): void {
   if (!Number.isSafeInteger(config.p2pReferenceMaximumAgeDays)
     || config.p2pReferenceMaximumAgeDays < 1) {
     throw new Error("P2P_REFERENCE_MAX_AGE_DAYS must be a positive integer");
+  }
+  if (!Number.isSafeInteger(config.p2pScanFailuresBeforePause)
+    || config.p2pScanFailuresBeforePause < 1) {
+    throw new Error("P2P_SCAN_FAILURES_BEFORE_PAUSE must be a positive integer");
+  }
+  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(config.p2pDefaultMinimumMarginPercent)
+    || Number(config.p2pDefaultMinimumMarginPercent) > 100) {
+    throw new Error("P2P_DEFAULT_MIN_MARGIN_PERCENT must be between 0 and 100 with at most 4 decimals");
   }
   if (config.nodeEnv === "production") {
     requiredSecret("JWT_SECRET");

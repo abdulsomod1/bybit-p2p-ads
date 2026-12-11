@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { logger } from "./logger.js";
 import { pool } from "./db.js";
+import { config } from "./config.js";
 import { BybitRequestError, type BybitErrorCategory } from "./bybit.js";
 import { fetchP2PAdDetails, fetchOwnAds, type P2PAd } from "./p2p.js";
 
@@ -359,6 +360,36 @@ export async function verifyAndSetTargetAd(
 
     const row = result.rows[0] as TargetAdRow;
 
+    // Auto-provision a repricing configuration for the verified target advertisement
+    // so automatic exact-price matching starts immediately without manual setup.
+    // Existing configurations are never overwritten (ON CONFLICT DO NOTHING).
+    // Defaults implement the EXACT PRICE MATCHING strategy: competitive offset 0.
+    await client.query(
+      `INSERT INTO public.p2p_ad_repricing_configs (
+         ad_id, token_id, currency_id, side, enabled, reference_price,
+         minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
+         minimum_competitor_liquidity_ngn, min_recent_order_num, min_recent_execute_rate,
+         pricing_parameters_updated_at, pause_reason, paused_at, updated_by, updated_at
+       ) VALUES ($1, $2, $3, $4, TRUE, $5, $6, '0', '1', '0', 0, '0', NOW(), NULL, NULL, $7, NOW())
+       ON CONFLICT (ad_id) DO NOTHING`,
+      [
+        bybitAdId,
+        targetAd.tokenId,
+        targetAd.currencyId,
+        targetAd.side === "0" ? 0 : 1,
+        targetAd.price,
+        config.p2pDefaultMinimumMarginPercent,
+        actor,
+      ],
+    );
+    logger.info({
+      bybitAdId,
+      tokenId: targetAd.tokenId,
+      side: targetAd.side,
+      referencePrice: targetAd.price,
+      minimumMarginPercent: config.p2pDefaultMinimumMarginPercent,
+    }, "Seeded automatic repricing configuration for the verified target advertisement");
+
     await insertAuditEvent(client, requestId, actor, "target_ad_verification", "success", {
       bybitAdId,
       tokenId: targetAd.tokenId,
@@ -366,6 +397,7 @@ export async function verifyAndSetTargetAd(
       side: targetAd.side,
       currentPrice: targetAd.price,
       status: targetAd.status,
+      repricingConfigSeeded: true,
     });
 
     await client.query("COMMIT");
@@ -460,6 +492,30 @@ export async function getActiveTargetAdId(): Promise<string | null> {
      LIMIT 1`,
   );
   return result.rows[0]?.bybit_ad_id ?? null;
+}
+
+export type ActiveTargetAd = {
+  bybitAdId: string;
+  asset: string | null;
+  fiatCurrency: string | null;
+};
+
+/** Returns the verified, active target advertisement including its market identifiers. */
+export async function getActiveTargetAd(): Promise<ActiveTargetAd | null> {
+  const result = await pool.query(
+    `SELECT bybit_ad_id, asset, fiat_currency FROM public.target_advertisements
+     WHERE is_active = TRUE AND verification_status = 'verified'
+     LIMIT 1`,
+  );
+  const row = result.rows[0] as
+    | { bybit_ad_id: string; asset: string | null; fiat_currency: string | null }
+    | undefined;
+  if (!row) return null;
+  return {
+    bybitAdId: row.bybit_ad_id,
+    asset: row.asset,
+    fiatCurrency: row.fiat_currency,
+  };
 }
 
 export async function isTargetAdUpdatePermitted(adId: string): Promise<boolean> {

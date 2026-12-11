@@ -39,7 +39,7 @@ function createAdRepricingDraft(settings: P2PAdRepricingSettings | null): AdRepr
     enabled: settings?.enabled ?? false,
     referencePrice: settings?.referencePrice ?? "",
     minimumMarginPercent: settings?.minimumMarginPercent ?? "",
-    competitiveOffsetNgn: settings?.competitiveOffsetNgn ?? "1",
+    competitiveOffsetNgn: settings?.competitiveOffsetNgn ?? "0",
     minimumDifferenceNgn: settings?.minimumDifferenceNgn ?? "1",
     minimumCompetitorLiquidityNgn: settings?.minimumCompetitorLiquidityNgn ?? "0",
     minRecentOrderNum: String(settings?.minRecentOrderNum ?? 10),
@@ -207,8 +207,12 @@ function App() {
     setError("");
     setBusy("probe");
     try {
-      await api.serverTime();
-      await api.createOperation("bybit_server_time", createSecureUuid());
+      // The server executes the operation immediately and returns its final
+      // status (completed/failed), so nothing stays "pending".
+      const { operation } = await api.createOperation("bybit_server_time", createSecureUuid());
+      if (operation.status === "failed") {
+        setError(`Bybit probe failed: ${JSON.stringify(operation.result ?? {})}`);
+      }
       await refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Bybit probe failed");
@@ -422,12 +426,26 @@ function App() {
           <article><span>Operations</span><strong>{operations.length}</strong></article>
           <article><span>Last scan</span><strong>{formatTimestamp(scannerStatus?.scanner.lastScanCompletedAt ?? automationMetrics?.latestScan.completedAt)}</strong></article>
           <article><span>Average scan</span><strong>{automationMetrics?.latestScan.averageDurationMs ?? 0} ms</strong></article>
+          <article><span>Actual scan frequency</span><strong>{automationMetrics?.latestScan.effectiveIntervalMs
+            ? `${formatScanInterval(automationMetrics.latestScan.effectiveIntervalMs)} between scans`
+            : "—"}</strong></article>
           <article><span>Average update</span><strong>{automationMetrics?.updates.averageUpdateDurationMs ?? 0} ms</strong></article>
           <article><span>Current scan interval</span><strong>{formatScanInterval(liveStatus?.scanIntervalMs ?? status?.p2pScanIntervalMs ?? 5_000)}</strong></article>
           <article><span>Bybit API latency</span><strong>{automationMetrics?.latestScan.averageApiLatencyMs ?? 0} ms</strong></article>
+          <article><span>Top competitor</span><strong>{scannerStatus?.marketLeader
+            ? `${displayPrice(scannerStatus.marketLeader.competitorPrice)} ₦ · ${scannerStatus.marketLeader.competitorAdId}`
+            : "—"}</strong></article>
+          <article><span>Proposed new price</span><strong>{scannerStatus?.proposedNewPrice
+            ? `₦${displayPrice(scannerStatus.proposedNewPrice)}`
+            : "—"}</strong></article>
           <article><span>Updates today</span><strong>{automationMetrics?.updates.updatedToday ?? 0}</strong></article>
           <article><span>Update failures</span><strong>{automationMetrics?.updates.failedToday ?? 0}</strong></article>
+          <article><span>Total successful updates</span><strong>{scannerStatus?.updates?.totalUpdated ?? automationMetrics?.updates.totalUpdated ?? 0}</strong></article>
+          <article><span>Total failed updates</span><strong>{scannerStatus?.updates?.totalFailed ?? automationMetrics?.updates.totalFailed ?? 0}</strong></article>
           <article><span>Rate-limit warnings</span><strong>{automationMetrics?.latestScan.rateLimitWarnings ?? 0}</strong></article>
+          <article><span>API rate limit</span><strong>{scannerStatus?.bybitRateLimit?.remaining != null
+            ? `${scannerStatus.bybitRateLimit.remaining}${scannerStatus.bybitRateLimit.limit != null ? `/${scannerStatus.bybitRateLimit.limit}` : ""} requests left`
+            : "—"}</strong></article>
           <article><span>Last confirmed update</span><strong>{automationMetrics?.updates.lastSuccessfulUpdateAt
             ? new Date(automationMetrics.updates.lastSuccessfulUpdateAt).toLocaleTimeString()
             : (scannerStatus?.mode ?? liveStatus?.mode ?? "dry_run") === "live"
@@ -733,7 +751,7 @@ function App() {
                           </td>
                           <td><input aria-label={`Reference price for ${ad.id}`} type="number" min="0" step="0.00000001" value={adRepricingDrafts[ad.id]?.referencePrice ?? ""} onChange={(event) => updateAdDraft(ad.id, "referencePrice", event.target.value)} /></td>
                           <td><input aria-label={`Minimum margin for ${ad.id}`} type="number" min="0" max="100" step="0.01" value={adRepricingDrafts[ad.id]?.minimumMarginPercent ?? ""} onChange={(event) => updateAdDraft(ad.id, "minimumMarginPercent", event.target.value)} /></td>
-                          <td><input aria-label={`Competitive offset for ${ad.id}`} type="number" min="0" step="0.01" value={adRepricingDrafts[ad.id]?.competitiveOffsetNgn ?? "1"} onChange={(event) => updateAdDraft(ad.id, "competitiveOffsetNgn", event.target.value)} /></td>
+                          <td><input aria-label={`Competitive offset for ${ad.id}`} type="number" min="0" step="0.01" value={adRepricingDrafts[ad.id]?.competitiveOffsetNgn ?? "0"} onChange={(event) => updateAdDraft(ad.id, "competitiveOffsetNgn", event.target.value)} /></td>
                           <td><input aria-label={`Minimum difference for ${ad.id}`} type="number" min="0.01" step="0.01" value={adRepricingDrafts[ad.id]?.minimumDifferenceNgn ?? "1"} onChange={(event) => updateAdDraft(ad.id, "minimumDifferenceNgn", event.target.value)} /></td>
                           <td><input aria-label={`Minimum liquidity for ${ad.id}`} type="number" min="0" step="1" value={adRepricingDrafts[ad.id]?.minimumCompetitorLiquidityNgn ?? "0"} onChange={(event) => updateAdDraft(ad.id, "minimumCompetitorLiquidityNgn", event.target.value)} /></td>
                           <td><input aria-label={`Minimum recent orders for ${ad.id}`} type="number" min="0" step="1" value={adRepricingDrafts[ad.id]?.minRecentOrderNum ?? "10"} onChange={(event) => updateAdDraft(ad.id, "minRecentOrderNum", event.target.value)} /></td>

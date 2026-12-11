@@ -8,7 +8,7 @@ vi.mock("./db.js", () => ({
   pool: { query: mp, connect: vi.fn(async () => ({ query: mc, release: vi.fn() })) },
 }));
 vi.mock("./config.js", () => ({
-  config: { bybitApiKey: "k", bybitApiSecret: "s" },
+  config: { bybitApiKey: "k", bybitApiSecret: "s", p2pDefaultMinimumMarginPercent: "0" },
 }));
 vi.mock("./p2p.js", () => ({
   fetchP2PAdDetails: vi.fn(),
@@ -55,6 +55,19 @@ describe("Target Ad management",()=>{
       mc.mockImplementation(async(q)=>{if(q.includes("SELECT"))return{rows:[]};if(q.includes("INSERT"))return{rows:[r()]};return{rows:[]};});
       const result=await verifyAndSetTargetAd("admin","123456");
       expect(result.bybitAdId).toBe("123456");expect(result.verificationStatus).toBe("verified");expect(result.isActive).toBe(true);
+    });
+    it("auto-seeds an exact-match repricing configuration for the verified target",async()=>{
+      vi.mocked(fetchP2PAdDetails).mockResolvedValue({id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1650000",payments:[],authTag:[],status:10});
+      vi.mocked(fetchOwnAds).mockResolvedValue([{id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1650000",payments:[],authTag:[],status:10}]);
+      mc.mockImplementation(async(q)=>{if(q.includes("SELECT"))return{rows:[]};if(q.includes("INSERT"))return{rows:[r()]};return{rows:[]};});
+      await verifyAndSetTargetAd("admin","123456");
+      const seedCall = mc.mock.calls.find(([query]) =>
+        typeof query === "string" && query.includes("p2p_ad_repricing_configs"));
+      expect(seedCall).toBeDefined();
+      const [query, params] = seedCall as [string, unknown[]];
+      expect(query).toContain("ON CONFLICT (ad_id) DO NOTHING");
+      // Exact price matching: competitive offset must default to 0.
+      expect(params).toEqual(["123456","USDT","NGN",1,"1650000","0","admin"]);
     });
   });
   describe("disableTargetAd",()=>{
