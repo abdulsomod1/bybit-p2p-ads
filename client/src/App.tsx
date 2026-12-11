@@ -560,6 +560,28 @@ function App() {
                 {busy === "live-stop" ? "Stopping..." : liveStatus?.emergencyStopped ? "STOP ACTIVE" : "EMERGENCY STOP"}
               </button>
             </div>
+            {(busy !== "" || !status?.databaseConfigured || !status?.bybitCredentialsConfigured
+              || !liveStatus?.limitsConfigured || liveStatus === null || liveStatus?.emergencyStopped) && (
+              <div className="alert warning" role="status">
+                <strong>LIVE / Auto controls are currently disabled.</strong>
+                <ul style={{ margin: "0.4rem 0 0", paddingLeft: "1.1rem" }}>
+                  {busy !== "" && <li>Another operation is still running — wait for it to finish, then retry.</li>}
+                  {liveStatus === null && <li>Live status could not be loaded. Check that the server restarted and the database (p2p_live_control) is available.</li>}
+                  {!status?.databaseConfigured && <li>Database not configured: set DATABASE_URL in the server .env.</li>}
+                  {!status?.bybitCredentialsConfigured && <li>Bybit credentials missing: set BYBIT_API_KEY and BYBIT_API_SECRET in the server .env.</li>}
+                  {!liveStatus?.limitsConfigured && liveStatus !== null && (
+                    <li>LIVE price limits are not configured: set P2P_LIVE_MIN_PRICE_NGN, P2P_LIVE_MAX_PRICE_NGN and P2P_LIVE_MAX_CHANGE_NGN in the server .env and <strong>restart the server</strong>.</li>
+                  )}
+                  {liveStatus?.emergencyStopped && <li>EMERGENCY STOP is latched — click <strong>Enable LIVE</strong> to clear it after the reason is resolved.</li>}
+                </ul>
+              </div>
+            )}
+            {liveStatus?.mode !== "live" && !liveStatus?.emergencyStopped && !busy
+              && status?.databaseConfigured && status?.bybitCredentialsConfigured && liveStatus?.limitsConfigured && (
+              <div className="alert" role="status">
+                Enable <strong>LIVE</strong> first; the <strong>Enable Auto</strong> button unlocks only after LIVE mode is active.
+              </div>
+            )}
           </div>
           <p>
             {liveStatus?.mode === "live" && !liveStatus.emergencyStopped
