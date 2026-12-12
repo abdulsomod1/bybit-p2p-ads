@@ -96,11 +96,20 @@ function redactSensitiveValues(message: string): string {
   return safeMessage;
 }
 
+// Rate-limit responses must use the same { error: { code, message } } shape as
+// every other endpoint, otherwise the client shows a generic "Request failed".
+function rateLimitErrorHandler(_req: express.Request, res: express.Response): void {
+  res.status(429).json({
+    error: { code: "RATE_LIMITED", message: "Too many requests; please wait a moment and try again" },
+  });
+}
+
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
   standardHeaders: "draft-8",
   legacyHeaders: false,
+  handler: rateLimitErrorHandler,
 });
 
 const p2pScanLimiter = rateLimit({
@@ -108,6 +117,7 @@ const p2pScanLimiter = rateLimit({
   limit: 1,
   standardHeaders: "draft-8",
   legacyHeaders: false,
+  handler: rateLimitErrorHandler,
 });
 
 const p2pLiveUpdateLimiter = rateLimit({
@@ -115,6 +125,7 @@ const p2pLiveUpdateLimiter = rateLimit({
   limit: 1,
   standardHeaders: "draft-8",
   legacyHeaders: false,
+  handler: rateLimitErrorHandler,
 });
 
 const adminPasswordHash = config.adminPassword
@@ -142,6 +153,14 @@ app.get("/api/health", async (_req, res) => {
       latencyMs: redisHealth.latencyMs,
       mode: redisHealth.mode,
     },
+    ...(overall === "healthy" ? {} : {
+      error: {
+        code: "DEGRADED",
+        message: database === "connected"
+          ? "Service is degraded"
+          : "Database is unavailable; live data cannot be loaded",
+      },
+    }),
   });
 });
 

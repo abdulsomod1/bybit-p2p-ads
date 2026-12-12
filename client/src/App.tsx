@@ -137,17 +137,28 @@ function App() {
     if (results[6].status === "fulfilled") setAutomationMetrics(results[6].value);
     if (results[7].status === "fulfilled") setTargetAdState(results[7].value);
     if (results[8].status === "fulfilled") setScannerStatus(results[8].value);
-    const failure = results.find((result) => result.status === "rejected");
-    if (failure?.status === "rejected") {
-      throw failure.reason instanceof Error ? failure.reason : new Error("Unable to load dashboard");
+    const failures = results
+      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+      .map((result) => (result.reason instanceof Error && result.reason.message
+        ? result.reason.message
+        : "a section could not be loaded"));
+    if (failures.length > 0) {
+      const uniqueMessages = [...new Set(failures)];
+      throw new Error(uniqueMessages.length === 1
+        ? uniqueMessages[0]!
+        : `Some dashboard data could not be loaded: ${uniqueMessages.join("; ")}`);
     }
   }, [setOwnAdsWithDrafts]);
 
   useEffect(() => {
     api.me()
-      .then(async (result) => {
+      .then((result) => {
         setUser(result.user);
-        await refresh();
+        // A failed data load must not log the user out; only an /auth/me
+        // failure (no/invalid session) should fall through to .catch below.
+        refresh().catch((reason: unknown) => setError(
+          reason instanceof Error ? reason.message : "Unable to load dashboard",
+        ));
       })
       .catch(() => setUser(null))
       .finally(() => setChecking(false));

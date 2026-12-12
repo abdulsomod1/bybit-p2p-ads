@@ -1,0 +1,329 @@
+Connected with: postgresql://neondb_owner:****@ep-raspy-frog-bdtgh7tt.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+
+=== scan_run_count ===
+[
+  {
+    "count": 0
+  }
+]
+
+=== latest_scan_runs ===
+[]
+
+=== proposal_count ===
+[
+  {
+    "count": 0
+  }
+]
+
+=== live_control ===
+[
+  {
+    "live_enabled": false,
+    "emergency_stopped": false,
+    "auto_repricing_enabled": false,
+    "scan_interval_ms": 5000,
+    "scan_interval_source": "environment",
+    "permissions_verified_at": null
+  }
+]
+
+=== target_ads ===
+[]
+
+=== repricing_configs ===
+[]
+
+=== recent_audit ===
+[]
+
+=== audit_counts ===
+[]
+
+=== schema_columns ===
+[
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "ad_id"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "competitive_offset_ngn"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "created_at"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "currency_id"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "enabled"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "min_recent_execute_rate"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "min_recent_order_num"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "minimum_competitor_liquidity_ngn"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "minimum_difference_ngn"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "minimum_margin_percent"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "pause_reason"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "paused_at"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "pricing_parameters_updated_at"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "reference_price"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "side"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "token_id"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "updated_at"
+  },
+  {
+    "table_name": "p2p_ad_repricing_configs",
+    "column_name": "updated_by"
+  },
+  {
+    "table_name": "p2p_live_control",
+    "column_name": "auto_repricing_enabled"
+  },
+  {
+    "table_name": "p2p_live_control",
+    "column_name": "emergency_stopped"
+  },
+  {
+    "table_name": "p2p_live_control",
+    "column_name": "id"
+  },
+  {
+    "table_name": "p2p_live_control",
+    "column_name": "live_enabled"
+  },
+  {
+    "table_name": "p2p_live_control",
+    "column_name": "permissions_verified_at"
+  },
+  {
+    "table_name": "p2p_live_control",
+    "column_name": "scan_interval_ms"
+  },
+  {
+    "table_name": "p2p_live_control",
+    "column_name": "scan_interval_source"
+  },
+  {
+    "table_name": "p2p_live_control",
+    "column_name": "updated_at"
+  },
+  {
+    "table_name": "p2p_live_control",
+    "column_name": "updated_by"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "competitor_ad_id"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "competitor_auth_tags"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "competitor_nickname"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "created_at"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "currency_id"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "current_price"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "estimated_profit_per_usdt"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "execution_message"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "execution_status"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "id"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "large_change"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "matching_payment_types"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "minimum_difference_ngn"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "minimum_profitable_price"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "own_ad_id"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "price_delta_ngn"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "projected_margin_percent"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "proposed_price"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "scan_id"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "side"
+  },
+  {
+    "table_name": "p2p_price_proposals",
+    "column_name": "token_id"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "api_call_count"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "average_api_latency_ms"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "completed_at"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "duration_ms"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "failed_update_count"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "id"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "large_change_count"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "proposal_count"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "rate_limit_warnings"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "started_at"
+  },
+  {
+    "table_name": "p2p_scan_runs",
+    "column_name": "updated_count"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "asset"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "bybit_ad_id"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "created_at"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "current_price"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "fiat_currency"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "id"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "is_active"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "last_successful_update_at"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "last_verified_at"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "updated_at"
+  },
+  {
+    "table_name": "target_advertisements",
+    "column_name": "verification_status"
+  }
+]
+
+=== repricing_all ===
+[]

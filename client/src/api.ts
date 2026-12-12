@@ -24,14 +24,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => null) as {
       error?: { code?: unknown; message?: unknown };
+      message?: unknown;
     } | null;
     const code = typeof body?.error?.code === "string" ? body.error.code : "REQUEST_FAILED";
-    const message = typeof body?.error?.message === "string" ? body.error.message : "Request failed";
+    // Some responses (e.g. degraded /api/health, older rate-limit bodies) carry a
+    // top-level message instead of { error: { message } }; surface either, and
+    // never show a bare "Request failed" without the HTTP status for context.
+    const serverMessage = typeof body?.error?.message === "string"
+      ? body.error.message
+      : typeof body?.message === "string"
+        ? body.message
+        : `Request failed with HTTP status ${response.status}`;
     if (response.status === 401 && path !== "/auth/login" && path !== "/auth/me"
       && typeof window !== "undefined") {
       window.dispatchEvent(new Event("bybit-p2p-session-expired"));
     }
-    throw new ApiRequestError(message, response.status, code);
+    throw new ApiRequestError(serverMessage, response.status, code);
   }
   if (response.status === 204) return undefined as T;
   return await response.json() as T;
