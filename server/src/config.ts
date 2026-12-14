@@ -75,8 +75,8 @@ export function validateProductionConfig(): void {
   if (!Number.isFinite(config.p2pLargeChangeThresholdNgn) || config.p2pLargeChangeThresholdNgn < 0) {
     throw new Error("P2P_LARGE_CHANGE_THRESHOLD_NGN must be a non-negative number");
   }
-  if (!Number.isSafeInteger(config.p2pMinimumUpdateIntervalMs) || config.p2pMinimumUpdateIntervalMs < 60_000) {
-    throw new Error("P2P_MINIMUM_UPDATE_INTERVAL_MS must be an integer of at least 60000");
+  if (!Number.isSafeInteger(config.p2pMinimumUpdateIntervalMs) || config.p2pMinimumUpdateIntervalMs < 30_000) {
+    throw new Error("P2P_MINIMUM_UPDATE_INTERVAL_MS must be an integer of at least 30000");
   }
   if (!Number.isSafeInteger(config.p2pMaximumUpdatesPerAdPerMinute)
     || config.p2pMaximumUpdatesPerAdPerMinute < 1
