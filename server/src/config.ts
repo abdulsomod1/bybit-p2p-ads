@@ -44,7 +44,6 @@ export const config = {
   p2pLiveMinPriceNgn: process.env.P2P_LIVE_MIN_PRICE_NGN?.trim() ?? "",
   p2pLiveMaxPriceNgn: process.env.P2P_LIVE_MAX_PRICE_NGN?.trim() ?? "",
   p2pLiveMaxChangeNgn: process.env.P2P_LIVE_MAX_CHANGE_NGN?.trim() || "600",
-  p2pMinimumUpdateIntervalMs: Number(process.env.P2P_MINIMUM_UPDATE_INTERVAL_MS ?? 60_000),
   p2pMaximumUpdatesPerAdPerMinute: Number(process.env.P2P_MAX_UPDATES_PER_AD_PER_MINUTE ?? 1),
   p2pMaximumUpdatesPerDay: Number(process.env.P2P_MAX_UPDATES_PER_DAY ?? 100),
   p2pMaximumMarketDataAgeMs: Number(
@@ -74,9 +73,6 @@ export function validateProductionConfig(): void {
   }
   if (!Number.isFinite(config.p2pLargeChangeThresholdNgn) || config.p2pLargeChangeThresholdNgn < 0) {
     throw new Error("P2P_LARGE_CHANGE_THRESHOLD_NGN must be a non-negative number");
-  }
-  if (!Number.isSafeInteger(config.p2pMinimumUpdateIntervalMs) || config.p2pMinimumUpdateIntervalMs < 30_000) {
-    throw new Error("P2P_MINIMUM_UPDATE_INTERVAL_MS must be an integer of at least 30000");
   }
   if (!Number.isSafeInteger(config.p2pMaximumUpdatesPerAdPerMinute)
     || config.p2pMaximumUpdatesPerAdPerMinute < 1

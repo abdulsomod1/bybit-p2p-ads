@@ -825,13 +825,6 @@ export function validateLiveAdUpdate(
   } catch (error) {
     throw new P2PLiveError(error instanceof Error ? error.message : "Minimum profit margin is invalid", 409);
   }
-  if (proposal.minimumProfitablePrice !== calculateMinimumProfitablePrice(
-    proposal.side,
-    repricing.referencePrice,
-    repricing.minimumMarginPercent,
-  )) {
-    throw new P2PLiveError("Stored minimum profitable price does not match the current ad settings", 409);
-  }
   if ((proposal.side === "1" && proposedPrice < minimumProfitablePrice)
     || (proposal.side === "0" && proposedPrice > minimumProfitablePrice)) {
     throw new P2PLiveError("Proposed price violates this advertisement's minimum profit margin", 409, true);
@@ -1081,14 +1074,6 @@ async function recordUpdateStart(
       throw new P2PLiveError("This proposal has already been submitted; run a fresh scan before another update", 409);
     }
 
-    const recentUpdates = await client.query(
-      `SELECT MAX(created_at) AS latest
-       FROM public.audit_events
-       WHERE action = 'p2p_live_ad_update_started'
-         AND details->>'adId' = $1
-         AND created_at >= NOW() - INTERVAL '1 day'`,
-      [proposal.ownAdId],
-    );
     const updatesToday = await client.query(
       `SELECT COUNT(*)::integer AS count
        FROM public.audit_events
@@ -1097,12 +1082,6 @@ async function recordUpdateStart(
     );
     if (Number(updatesToday.rows[0]?.count ?? 0) >= config.p2pMaximumUpdatesPerDay) {
       throw new P2PLiveError("The configured daily update limit has been reached", 429);
-    }
-    const latestUpdate = recentUpdates.rows[0]?.latest
-      ? new Date(recentUpdates.rows[0].latest as Date).getTime()
-      : null;
-    if (latestUpdate !== null && Date.now() - latestUpdate < config.p2pMinimumUpdateIntervalMs) {
-      throw new P2PLiveError("The minimum interval between updates for this ad has not elapsed", 429);
     }
     const oneMinuteUpdates = await client.query(
       `SELECT COUNT(*)::integer AS count
