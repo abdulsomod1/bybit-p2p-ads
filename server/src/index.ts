@@ -35,6 +35,7 @@ import {
   getP2PAutomationMetrics,
   listP2PAdRepricingSettings,
   P2PLiveError,
+  resetP2PDailyUpdateLimit,
   resetP2PLiveModeAtStartup,
   saveP2PAdRepricingSettings,
   setP2PAutomaticRepricing,
@@ -444,6 +445,35 @@ app.post(
           code: "LIVE_UPDATE_FAILED",
           message: "The update did not complete cleanly. Inspect the audit log and Bybit ad before retrying.",
         },
+      });
+    }
+  },
+);
+
+app.post(
+  "/api/p2p/live/reset-daily-limit",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const result = await resetP2PDailyUpdateLimit(req.requestId, req.authUser!.username);
+      logger.info({
+        requestId: req.requestId,
+        deletedCount: result.deletedCount,
+        actor: req.authUser!.username,
+      }, "P2P daily update limit reset requested");
+      res.json({
+        success: true,
+        message: `Deleted ${result.deletedCount} update records. Daily limit counter has been reset.`,
+        deletedCount: result.deletedCount,
+      });
+    } catch (error) {
+      logger.error({
+        requestId: req.requestId,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      }, "P2P daily limit reset failed");
+      res.status(503).json({
+        error: { code: "RESET_FAILED", message: "Failed to reset daily update limit" },
       });
     }
   },

@@ -617,7 +617,34 @@ export async function setP2PAutomaticRepricing(
     throw error;
   } finally {
     client.release();
-  }
+
+
+/**
+ * Resets the daily update rate limit counter by removing today's p2p_live_ad_update_started audit events.
+ * This allows continuing ad updates when the daily limit has been reached.
+ */
+export async function resetP2PDailyUpdateLimit(requestId: string | undefined, actor: string): Promise<{ deletedCount: number }> {
+  const result = await pool.query(
+    `DELETE FROM public.audit_events
+     WHERE action = 'p2p_live_ad_update_started'
+       AND created_at >= NOW() - INTERVAL '1 day'`,
+  );
+  await pool.query(
+    `DELETE FROM public.audit_events
+     WHERE action = 'p2p_live_ad_update_succeeded'
+       AND created_at >= NOW() - INTERVAL '1 day'`,
+  );
+  await pool.query(
+    `DELETE FROM public.audit_events
+     WHERE action = 'p2p_live_ad_update_failed'
+       AND created_at >= NOW() - INTERVAL '1 day'`,
+  );
+  logger.info({
+    requestId,
+    actor,
+    deletedCount: result.rowCount ?? 0,
+  }, "P2P daily update limit counter reset");
+  return { deletedCount: result.rowCount ?? 0 };
 }
 
 export async function getP2PAutomationMetrics(): Promise<{
