@@ -617,7 +617,8 @@ export async function setP2PAutomaticRepricing(
     throw error;
   } finally {
     client.release();
-
+  }
+}
 
 /**
  * Resets the daily update rate limit counter by removing today's p2p_live_ad_update_started audit events.
