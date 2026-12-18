@@ -43,7 +43,7 @@ export const config = {
   p2pLargeChangeThresholdNgn: Number(process.env.P2P_LARGE_CHANGE_THRESHOLD_NGN ?? 600),
   p2pLiveMinPriceNgn: process.env.P2P_LIVE_MIN_PRICE_NGN?.trim() ?? "",
   p2pLiveMaxPriceNgn: process.env.P2P_LIVE_MAX_PRICE_NGN?.trim() ?? "",
-  p2pLiveMaxChangeNgn: process.env.P2P_LIVE_MAX_CHANGE_NGN?.trim() || "600",
+  p2pLiveMaxChangeNgn: process.env.P2P_LIVE_MAX_CHANGE_NGN?.trim() || "2000",
   p2pMaximumUpdatesPerAdPerMinute: Number(process.env.P2P_MAX_UPDATES_PER_AD_PER_MINUTE ?? 1),
   p2pMaximumUpdatesPerDay: Number(process.env.P2P_MAX_UPDATES_PER_DAY ?? 100),
   p2pMaximumMarketDataAgeMs: Number(

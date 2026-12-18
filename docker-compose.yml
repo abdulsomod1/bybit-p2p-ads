@@ -54,7 +54,7 @@ services:
       P2P_REFERENCE_MAX_AGE_DAYS: ${P2P_REFERENCE_MAX_AGE_DAYS:-30}
       P2P_LIVE_MIN_PRICE_NGN: ${P2P_LIVE_MIN_PRICE_NGN:-}
       P2P_LIVE_MAX_PRICE_NGN: ${P2P_LIVE_MAX_PRICE_NGN:-}
-      P2P_LIVE_MAX_CHANGE_NGN: ${P2P_LIVE_MAX_CHANGE_NGN:-600}
+      P2P_LIVE_MAX_CHANGE_NGN: ${P2P_LIVE_MAX_CHANGE_NGN:-2000}
     depends_on:
       postgres:
         condition: service_healthy
