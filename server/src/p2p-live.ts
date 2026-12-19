@@ -1035,19 +1035,16 @@ async function recordUpdateStart(
   requestId?: string,
 ): Promise<PoolClient> {
   const client = await pool.connect();
-  let advisoryLockAcquired = false;
   let transactionOpen = false;
   try {
-    const lock = await client.query(
-      "SELECT pg_try_advisory_lock(hashtext($1)) AS acquired",
-      [`p2p-live-ad:${proposal.ownAdId}`],
-    );
-    advisoryLockAcquired = lock.rows[0]?.acquired === true;
-    if (!advisoryLockAcquired) {
-      throw new P2PLiveError("Another update for this advertisement is already running", 409);
-    }
     await client.query("BEGIN");
     transactionOpen = true;
+    // Transaction-scoped advisory lock - automatically released when transaction ends,
+    // even if connection drops. This prevents zombie locks with cloud PostgreSQL (Neon).
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext($1))",
+      [`p2p-live-ad:${proposal.ownAdId}`],
+    );
     const control = await client.query(
       `SELECT live_enabled, emergency_stopped, auto_repricing_enabled
        FROM public.p2p_live_control
@@ -1128,15 +1125,6 @@ async function recordUpdateStart(
         logger.error({
           errorName: rollbackError instanceof Error ? rollbackError.name : "UnknownError",
         }, "Failed to roll back P2P live-update start record");
-      }
-    }
-    if (advisoryLockAcquired) {
-      try {
-        await client.query("SELECT pg_advisory_unlock(hashtext($1))", [`p2p-live-ad:${proposal.ownAdId}`]);
-      } catch (unlockError) {
-        logger.error({
-          errorName: unlockError instanceof Error ? unlockError.name : "UnknownError",
-        }, "Failed to release P2P ad lock after rejected update");
       }
     }
     client.release();
@@ -1437,16 +1425,8 @@ export async function applyP2PPriceProposal(
     throw error;
   } finally {
     await releaseAdUpdateLock(adUpdateLock);
-    try {
-      await lockClient.query("SELECT pg_advisory_unlock(hashtext($1))", [`p2p-live-ad:${proposal.ownAdId}`]);
-    } catch (error) {
-      logger.error({
-        proposalId,
-        adId: proposal.ownAdId,
-        errorName: error instanceof Error ? error.name : "UnknownError",
-      }, "Could not release P2P advertisement update lock");
-    } finally {
-      lockClient.release();
-    }
+    // Transaction-scoped PostgreSQL advisory lock is released automatically when the
+    // transaction ends (COMMIT/ROLLBACK), so no manual unlock needed.
+    lockClient.release();
   }
 }
