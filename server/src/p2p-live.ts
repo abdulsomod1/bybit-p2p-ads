@@ -843,6 +843,18 @@ export function validateLiveAdUpdate(
   if (actualChange > maxChange) {
     throw new P2PLiveError("Proposed price change exceeds the configured maximum change", 409, true);
   }
+  // Relative price-deviation guard (P2P_MAX_PRICE_DEVIATION_PERCENT, default
+  // 10%): rejects suspicious proposals such as multi-million-NGN jumps caused
+  // by stale references or data glitches, before any live update is attempted.
+  const deviationBasisPoints = BigInt(Math.round(config.p2pMaxPriceDeviationPercent * 100));
+  const maxRelativeChange = currentPrice * deviationBasisPoints / 10_000n;
+  if (actualChange > maxRelativeChange) {
+    throw new P2PLiveError(
+      `Proposed price change exceeds the maximum allowed deviation of ${config.p2pMaxPriceDeviationPercent}% from the current price`,
+      409,
+      true,
+    );
+  }
   if (actualChange < ngnUnits(repricing.minimumDifferenceNgn, "Minimum price difference")) {
     throw new P2PLiveError("Price change is below this advertisement's configured minimum difference", 409);
   }
@@ -1039,12 +1051,11 @@ async function recordUpdateStart(
   try {
     await client.query("BEGIN");
     transactionOpen = true;
-    // Transaction-scoped advisory lock - automatically released when transaction ends,
-    // even if connection drops. This prevents zombie locks with cloud PostgreSQL (Neon).
-    await client.query(
-      "SELECT pg_advisory_xact_lock(hashtext($1))",
-      [`p2p-live-ad:${proposal.ownAdId}`],
-    );
+    // NOTE: PostgreSQL advisory lock was removed. The Redis distributed lock
+    // (tryAcquireAdUpdateLock at applyP2PPriceProposal line ~1184) is the primary
+    // and sufficient lock to prevent concurrent ad updates. PostgreSQL advisory locks
+    // caused zombie lock issues with cloud PostgreSQL (Neon) where sessions may be
+    // terminated unexpectedly by the cloud infrastructure.
     const control = await client.query(
       `SELECT live_enabled, emergency_stopped, auto_repricing_enabled
        FROM public.p2p_live_control
@@ -1421,12 +1432,20 @@ export async function applyP2PPriceProposal(
       adId: proposal.ownAdId,
       proposalId,
       errorName: error instanceof Error ? error.name : "UnknownError",
+      // Bybit response details (when the failure came from the API):
+      bybitRetCode: error instanceof BybitRequestError ? error.options.retCode : undefined,
+      bybitRetMsg: error instanceof BybitRequestError ? error.options.retMsg : undefined,
+      bybitEndpoint: error instanceof BybitRequestError ? error.options.endpoint : undefined,
+      bybitRequestId: error instanceof BybitRequestError ? error.options.requestId : undefined,
+      bybitHttpStatus: error instanceof BybitRequestError ? error.options.httpStatus : undefined,
+      bybitCategory: error instanceof BybitRequestError ? error.options.category : undefined,
+      bybitLatencyMs: error instanceof BybitRequestError ? error.options.latencyMs : undefined,
+      bybitRetryable: error instanceof BybitRequestError ? error.options.retryable : undefined,
+      bybitRateLimit: error instanceof BybitRequestError ? error.options.rateLimit : undefined,
     }, "Live P2P advertisement update failed");
     throw error;
   } finally {
     await releaseAdUpdateLock(adUpdateLock);
-    // Transaction-scoped PostgreSQL advisory lock is released automatically when the
-    // transaction ends (COMMIT/ROLLBACK), so no manual unlock needed.
     lockClient.release();
   }
 }

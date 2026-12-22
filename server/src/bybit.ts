@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
 import { config } from "./config.js";
+import {
+  acquireBybitRequestSlot,
+  handleBybitRateLimitRejection,
+  isBybitRateLimitError,
+  observeBybitHeaders,
+} from "./bybit-limiter.js";
 import { logger } from "./logger.js";
 
 export type BybitErrorCategory =
@@ -214,6 +220,16 @@ export async function bybitRequest(
     );
   }
 
+  // Centralized rate limiting: every Bybit request must pass through the
+  // limiter (concurrency gate, per-endpoint budget, host/IP budget, cooldowns).
+  const releaseSlot = await acquireBybitRequestSlot(path, 30_000);
+  if (!releaseSlot) {
+    throw new BybitRequestError(
+      `Bybit request to ${path} was not sent: the centralized rate limiter is pausing this endpoint`,
+      { category: "rate_limit", retryable: true, endpoint: path, requestId },
+    );
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = Date.now();
@@ -233,6 +249,7 @@ export async function bybitRequest(
       signal: controller.signal,
     });
     const rateLimit = readRateLimit(response);
+    observeBybitHeaders(path, rateLimit);
     const responseText = await response.text();
     const payload = readEnvelope(responseText);
     const apiError = readApiError(payload);
@@ -336,6 +353,15 @@ export async function bybitRequest(
       rateLimit,
     };
   } catch (error) {
+    if (isBybitRateLimitError(error)) {
+      // Pause this endpoint (and briefly the host) honoring Bybit's reset
+      // timestamp when present, so subsequent requests wait instead of
+      // hammering the API and triggering retry storms.
+      const rateLimitInfo = error instanceof BybitRequestError
+        ? error.options.rateLimit
+        : undefined;
+      handleBybitRateLimitRejection(path, rateLimitInfo?.resetAt);
+    }
     if (error instanceof BybitRequestError) {
       logger.error({
         endpoint: error.options.endpoint ?? path,
@@ -426,5 +452,6 @@ export async function bybitRequest(
     throw error;
   } finally {
     clearTimeout(timeout);
+    releaseSlot?.();
   }
 }

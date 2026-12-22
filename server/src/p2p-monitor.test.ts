@@ -112,6 +112,7 @@ function configureDatabase(emergencyStopped: boolean): void {
   clientQueryMock.mockImplementation(async (query: string) => {
     if (query.includes("INSERT INTO p2p_price_proposals")) {
       return {
+        rowCount: 1,
         rows: [{
           id: "proposal-id",
           created_at: new Date(),
@@ -374,11 +375,9 @@ describe("P2P scanner resilience after transient failures", () => {
 
   it("tolerates transient failures and pauses automatic repricing only at the threshold", async () => {
     vi.useFakeTimers();
-    let configReads = 0;
     let pauseUpdates = 0;
     poolQueryMock.mockImplementation(async (query: string) => {
       if (query.includes("FROM public.p2p_ad_repricing_configs")) {
-        configReads += 1;
         throw new Error("temporary database error");
       }
       if (query.includes("auto_repricing_enabled = FALSE")) {

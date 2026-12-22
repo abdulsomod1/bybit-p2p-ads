@@ -99,8 +99,8 @@ function makeLiveProposal(overrides: Partial<{
     competitorAdId: "9876543210987654321",
     competitorNickname: "verified seller",
     competitorAuthTags: ["VA"],
-    proposedPrice: "700",
-    priceDeltaNgn: "100.00",
+    proposedPrice: "660",
+    priceDeltaNgn: "60.00",
     estimatedProfitPerToken: "50.00",
     projectedMarginPercent: "6.6667",
     minimumProfitablePrice: "712.50",
@@ -359,6 +359,37 @@ describe("P2P dry-run price proposals", () => {
       .toThrow("maximum change");
     expect(() => validateLiveAdUpdate(makeLiveProposal({ priceDeltaNgn: "99" }), ad, liveLimits, settings))
       .toThrow("price change is invalid");
+  });
+
+  it("rejects suspicious price changes beyond the maximum deviation percent", () => {
+    const ad = makeAd({ id: "1234567890123456789", price: "600" });
+    const settings = {
+      adId: "1234567890123456789",
+      tokenId: "BTC" as const,
+      currencyId: "NGN" as const,
+      side: "0" as const,
+      enabled: true,
+      referencePrice: "750",
+      minimumMarginPercent: "5",
+      competitiveOffsetNgn: "1",
+      minimumDifferenceNgn: "1",
+      minimumCompetitorLiquidityNgn: "0",
+      minRecentOrderNum: 10,
+      minRecentExecuteRate: "80",
+      pricingParametersUpdatedAt: new Date().toISOString(),
+      pauseReason: null,
+    };
+    // A 16.7% jump (100 NGN on a 600 NGN price) is rejected by the deviation
+    // guard even though the absolute change is below the configured maximum
+    // change (600 NGN). This blocks multi-million-NGN glitch proposals.
+    expect(() => validateLiveAdUpdate(
+      makeLiveProposal({ proposedPrice: "700", priceDeltaNgn: "100.00" }),
+      ad,
+      liveLimits,
+      settings,
+    )).toThrow("maximum allowed deviation");
+    // A change of exactly 10% (60 NGN on 600) remains acceptable.
+    expect(() => validateLiveAdUpdate(makeLiveProposal(), ad, liveLimits, settings)).not.toThrow();
   });
 
   it("requires read-write Advertising only, without P2P-order or Wallet permissions", () => {

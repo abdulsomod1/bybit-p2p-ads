@@ -26,7 +26,15 @@ vi.mock("./bybit.js", () => {
 });
 
 vi.mock("./config.js", () => ({
-  config: { bybitApiKey: "test-key", bybitApiSecret: "test-secret" },
+  config: {
+    bybitApiKey: "test-key",
+    bybitApiSecret: "test-secret",
+    bybitMaxRetries: 3,
+    bybitRetryBaseDelayMs: 1000,
+    bybitRetryMaxDelayMs: 30000,
+    p2pOwnAdsCacheTtlMs: 5000,
+    p2pMaxOnlinePages: 3,
+  },
 }));
 
 vi.mock("./redis.js", () => ({
@@ -36,6 +44,7 @@ vi.mock("./redis.js", () => ({
 
 import { BybitRequestError } from "./bybit.js";
 import {
+  clearOwnAdsCacheForTests,
   fetchCompetitorAds,
   fetchOwnAds,
   getBybitRateLimitStatus,
@@ -70,6 +79,7 @@ const updatePayload: P2PUpdatePayload = {
 describe("P2P request retry policy", () => {
   beforeEach(() => {
     bybitRequestMock.mockReset();
+    clearOwnAdsCacheForTests();
   });
 
   it.each([
@@ -203,6 +213,7 @@ describe("P2P request retry policy", () => {
 describe("P2P market scanning scope and rate-limit status", () => {
   beforeEach(() => {
     bybitRequestMock.mockReset();
+    clearOwnAdsCacheForTests();
   });
 
   it("scans only the target advertisement's market when a scope is provided", async () => {

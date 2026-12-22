@@ -63,6 +63,42 @@ export const config = {
   // When true the scanner only polls the target advertisement's market each cycle,
   // which is the fastest Bybit-compliant polling strategy.
   p2pScanTargetMarketOnly: process.env.P2P_SCAN_TARGET_MARKET_ONLY !== "false",
+  // ---- Centralized Bybit API rate limiting (see bybit-limiter.ts) ----
+  // Maximum concurrent in-flight requests to Bybit from this process.
+  bybitMaxConcurrentRequests: Number(process.env.BYBIT_MAX_CONCURRENT_REQUESTS ?? 2),
+  // Per-endpoint conservative default budget (requests per second per UID).
+  // Bybit documents that API limits are per endpoint and per UID and publishes
+  // them via X-Bapi-Limit headers; until a real limit is observed for an
+  // endpoint, this conservative default is enforced instead of an assumption.
+  bybitDefaultEndpointRps: Number(process.env.BYBIT_DEFAULT_ENDPOINT_RPS ?? 4),
+  // Documented Bybit host-level IP limit: 600 requests per 5-second window.
+  bybitIpLimitRequests: Number(process.env.BYBIT_IP_LIMIT_REQUESTS ?? 600),
+  bybitIpLimitWindowMs: Number(process.env.BYBIT_IP_LIMIT_WINDOW_MS ?? 5000),
+  // Retry policy for transient failures and rate-limit (retCode 10006) errors.
+  bybitMaxRetries: Number(process.env.BYBIT_MAX_RETRIES ?? 3),
+  bybitRetryBaseDelayMs: Number(process.env.BYBIT_RETRY_BASE_DELAY_MS ?? 1_000),
+  bybitRetryMaxDelayMs: Number(process.env.BYBIT_RETRY_MAX_DELAY_MS ?? 30_000),
+  // Cooldown applied after a rate-limit response when Bybit does not provide a
+  // usable X-Bapi-Limit-Reset-Timestamp value.
+  bybitRateLimitCooldownMs: Number(process.env.BYBIT_RATE_LIMIT_COOLDOWN_MS ?? 30_000),
+  // ---- Caching ----
+  // How long an own-ads (/v5/p2p/item/personal/list) response may be reused
+  // before it must be fetched again. Prevents the same ~23 advertisements from
+  // being re-fetched many times per second.
+  p2pOwnAdsCacheTtlMs: Number(process.env.P2P_OWN_ADS_CACHE_TTL_MS ?? 5_000),
+  // Upper bound on how many /v5/p2p/item/online pages are fetched per market
+  // per scan (page size is 300 ads). Best-price competitors appear first in
+  // Bybit's ordering, so a bounded page count preserves accurate comparisons.
+  p2pMaxOnlinePages: Number(process.env.P2P_MAX_ONLINE_PAGES ?? 3),
+  // ---- Price safety ----
+  // Maximum relative deviation (%) between an advertisement's current price
+  // and a proposed price. Proposals beyond this deviation are rejected before
+  // any live update is attempted (defense against data glitches producing
+  // multi-million-NGN price jumps).
+  p2pMaxPriceDeviationPercent: Number(process.env.P2P_MAX_PRICE_DEVIATION_PERCENT ?? 10),
+  // ---- Update execution ----
+  // Concurrent advertisement-update executions (1 = fully serialized, safest).
+  p2pUpdateConcurrency: Number(process.env.P2P_UPDATE_CONCURRENCY ?? 1),
 };
 
 export function validateProductionConfig(): void {
@@ -98,6 +134,56 @@ export function validateProductionConfig(): void {
   if (!/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(config.p2pDefaultMinimumMarginPercent)
     || Number(config.p2pDefaultMinimumMarginPercent) > 100) {
     throw new Error("P2P_DEFAULT_MIN_MARGIN_PERCENT must be between 0 and 100 with at most 4 decimals");
+  }
+  // ---- Centralized rate limiter settings ----
+  if (!Number.isSafeInteger(config.bybitMaxConcurrentRequests)
+    || config.bybitMaxConcurrentRequests < 1
+    || config.bybitMaxConcurrentRequests > 20) {
+    throw new Error("BYBIT_MAX_CONCURRENT_REQUESTS must be an integer between 1 and 20");
+  }
+  if (!Number.isFinite(config.bybitDefaultEndpointRps)
+    || config.bybitDefaultEndpointRps <= 0
+    || config.bybitDefaultEndpointRps > 50) {
+    throw new Error("BYBIT_DEFAULT_ENDPOINT_RPS must be a positive number of at most 50");
+  }
+  if (!Number.isSafeInteger(config.bybitIpLimitRequests) || config.bybitIpLimitRequests < 1) {
+    throw new Error("BYBIT_IP_LIMIT_REQUESTS must be a positive integer");
+  }
+  if (!Number.isSafeInteger(config.bybitIpLimitWindowMs) || config.bybitIpLimitWindowMs < 1_000) {
+    throw new Error("BYBIT_IP_LIMIT_WINDOW_MS must be an integer of at least 1000 milliseconds");
+  }
+  if (!Number.isSafeInteger(config.bybitMaxRetries) || config.bybitMaxRetries < 0 || config.bybitMaxRetries > 10) {
+    throw new Error("BYBIT_MAX_RETRIES must be an integer between 0 and 10");
+  }
+  if (!Number.isSafeInteger(config.bybitRetryBaseDelayMs) || config.bybitRetryBaseDelayMs < 100) {
+    throw new Error("BYBIT_RETRY_BASE_DELAY_MS must be an integer of at least 100 milliseconds");
+  }
+  if (!Number.isSafeInteger(config.bybitRetryMaxDelayMs) || config.bybitRetryMaxDelayMs < config.bybitRetryBaseDelayMs) {
+    throw new Error("BYBIT_RETRY_MAX_DELAY_MS must be an integer at least BYBIT_RETRY_BASE_DELAY_MS");
+  }
+  if (!Number.isSafeInteger(config.bybitRateLimitCooldownMs) || config.bybitRateLimitCooldownMs < 1_000) {
+    throw new Error("BYBIT_RATE_LIMIT_COOLDOWN_MS must be an integer of at least 1000 milliseconds");
+  }
+  // ---- Caching settings ----
+  if (!Number.isSafeInteger(config.p2pOwnAdsCacheTtlMs) || config.p2pOwnAdsCacheTtlMs < 0
+    || config.p2pOwnAdsCacheTtlMs > 60_000) {
+    throw new Error("P2P_OWN_ADS_CACHE_TTL_MS must be an integer between 0 and 60000");
+  }
+  if (!Number.isSafeInteger(config.p2pMaxOnlinePages) || config.p2pMaxOnlinePages < 1
+    || config.p2pMaxOnlinePages > 100) {
+    throw new Error("P2P_MAX_ONLINE_PAGES must be an integer between 1 and 100");
+  }
+  // ---- Price safety settings ----
+  if (!Number.isFinite(config.p2pMaxPriceDeviationPercent)
+    || config.p2pMaxPriceDeviationPercent <= 0
+    || config.p2pMaxPriceDeviationPercent > 100) {
+    throw new Error("P2P_MAX_PRICE_DEVIATION_PERCENT must be a number between 0 (exclusive) and 100");
+  }
+  // ---- Update execution settings ----
+  if (!Number.isSafeInteger(config.p2pUpdateConcurrency)
+    || config.p2pUpdateConcurrency < 1
+    || config.p2pUpdateConcurrency > 5) {
+    throw new Error("P2P_UPDATE_CONCURRENCY must be an integer between 1 and 5");
   }
   if (config.nodeEnv === "production") {
     requiredSecret("JWT_SECRET");

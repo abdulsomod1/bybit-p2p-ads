@@ -193,6 +193,32 @@ const percentScale = 10_000n;
 let requestQueue: Promise<void> = Promise.resolve();
 let nextP2PRequestAt = 0;
 
+/**
+ * Short-lived cache for the authenticated account's own advertisements
+ * (/v5/p2p/item/personal/list). Without it the ~23 own ads were re-fetched on
+ * every scan AND again before every live update, multiplying API load.
+ * Live-update safety is unaffected: the final pre-update validation always
+ * re-reads the ad via /v5/p2p/item/info (never cached).
+ */
+const ownAdsCache = new Map<string, { ads: P2PAd[]; fetchedAt: number }>();
+
+function readOwnAdsCache(cacheKey: string): P2PAd[] | null {
+  if (config.p2pOwnAdsCacheTtlMs <= 0) return null;
+  const cached = ownAdsCache.get(cacheKey);
+  if (!cached) return null;
+  if (Date.now() - cached.fetchedAt >= config.p2pOwnAdsCacheTtlMs) {
+    ownAdsCache.delete(cacheKey);
+    return null;
+  }
+  return cached.ads;
+}
+
+/** Clears the own-ads cache (used by tests to isolate fixtures). */
+export function clearOwnAdsCacheForTests(): void {
+  ownAdsCache.clear();
+}
+
+
 export type P2PRequestMetrics = {
   requestCount: number;
   totalLatencyMs: number;
@@ -375,21 +401,34 @@ async function p2pPostResponse(
       if (!(error instanceof BybitRequestError)
         || !error.options.retryable
         || (isUpdateEndpoint && !explicitRateLimit)
-        || attempt >= 3) {
+        || attempt >= config.bybitMaxRetries) {
         throw error;
       }
-      const retryDelayMs = Math.min(3_000, 250 * (2 ** attempt) + Math.floor(Math.random() * 100));
+      // Exponential backoff with jitter. The old behaviour retried after only
+      // ~250 ms which produced retry storms and sustained 10006 errors.
+      const jitterMs = Math.floor(Math.random() * config.bybitRetryBaseDelayMs);
+      let retryDelayMs = Math.min(
+        config.bybitRetryMaxDelayMs,
+        config.bybitRetryBaseDelayMs * (2 ** attempt) + jitterMs,
+      );
+      // Respect Bybit's reset timestamp when the rejection carried one.
+      const resetAt = error.options.rateLimit?.resetAt;
+      if (explicitRateLimit && resetAt && resetAt > Date.now()) {
+        retryDelayMs = Math.max(retryDelayMs, Math.min(resetAt + 50 - Date.now(), 60_000));
+      }
       logger.warn({
         endpoint,
         attempt: attempt + 1,
+        maxRetries: config.bybitMaxRetries,
         retryDelayMs,
         retCode: error.options.retCode,
         retMsg: error.options.retMsg,
         category: error.options.category,
         httpStatus: error.options.httpStatus,
+        requestId: error.options.requestId,
       }, explicitRateLimit
-        ? "Retrying a rate-limited Bybit P2P request"
-        : "Retrying a transient Bybit P2P read");
+        ? "Backing off before retrying a rate-limited Bybit P2P request"
+        : "Backing off before retrying a transient Bybit P2P read");
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
       const retrySchedule = requestQueue.then(async () => {
         const waitMs = Math.max(0, nextP2PRequestAt - Date.now());
@@ -418,6 +457,9 @@ export async function fetchOwnAds(
   metrics?: MutableP2PRequestMetrics,
 ): Promise<P2PAd[]> {
   const endpoint = "/v5/p2p/item/personal/list";
+  const cacheKey = `${tokenId}:NGN:${side}`;
+  const cachedAds = readOwnAdsCache(cacheKey);
+  if (cachedAds) return cachedAds;
   const firstPage = await p2pPost(
     endpoint,
     { tokenId, currencyId: "NGN", side, page: "1", size: String(ownAdsPageSize) },
@@ -456,6 +498,7 @@ export async function fetchOwnAds(
       { category: "invalid_response", retryable: false, endpoint },
     );
   }
+  ownAdsCache.set(cacheKey, { ads, fetchedAt: Date.now() });
   return ads;
 }
 
@@ -484,9 +527,21 @@ export async function fetchCompetitorAds(
     onlineAdListSchema,
     metrics,
   );
-  const pageCount = Math.ceil(firstPage.count / pageSize);
-  if (pageCount > maximumPages) {
-    throw new Error(`Bybit returned too many competitor-ad pages (${pageCount})`);
+  // Bound the number of pages fetched per market per scan. Best-price
+  // competitors appear first in Bybit's ordering, so a bounded page count
+  // preserves accurate comparisons while preventing 10+ page fetch storms
+  // on deep markets.
+  const pageCount = Math.min(
+    Math.ceil(firstPage.count / pageSize),
+    config.p2pMaxOnlinePages,
+  );
+  if (Math.ceil(firstPage.count / pageSize) > pageCount) {
+    logger.debug({
+      tokenId,
+      side,
+      totalAds: firstPage.count,
+      pagesFetched: pageCount,
+    }, "Competitor market list truncated to the configured page limit");
   }
   const ads = [...firstPage.items];
   for (let page = 2; page <= pageCount; page += 1) {

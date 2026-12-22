@@ -52,7 +52,10 @@ type AutomaticOutcome = {
 let automaticProposalHandler: ((proposalId: string) => Promise<AutomaticOutcome>) | undefined;
 let activeScan: Promise<StoredP2PProposal[]> | undefined;
 let automaticPauseReason: string | null = null;
-const automaticUpdateConcurrency = 2;
+// Controlled update concurrency: advertisement updates are serialized by
+// default (P2P_UPDATE_CONCURRENCY=1) so simultaneous proposals never send
+// parallel /v5/p2p/item/update calls for the same account.
+const automaticUpdateConcurrency = Math.max(1, Math.trunc(Number(config.p2pUpdateConcurrency ?? 1)) || 1);
 const automaticAdsInFlight = new Set<string>();
 /** Last known market leader per `${tokenId}:NGN:${side}` for change detection. */
 const lastMarketLeaders = new Map<string, { adId: string; price: string }>();
@@ -185,19 +188,24 @@ async function persistProposals(
     );
     const stored: StoredP2PProposal[] = [];
     for (const proposal of proposals) {
+      // Deterministic idempotency key prevents the exact same proposal (same
+      // scan cycle + ad + proposed price) from being persisted twice by
+      // overlapping workers or repeated scans (migration 010).
       const result = await client.query(
         `INSERT INTO p2p_price_proposals (
-          scan_id, token_id, currency_id, side, own_ad_id, current_price,
+          scan_id, idempotency_key, token_id, currency_id, side, own_ad_id, current_price,
           competitor_ad_id, competitor_nickname, competitor_auth_tags,
           proposed_price, price_delta_ngn, large_change, matching_payment_types,
           estimated_profit_per_usdt, projected_margin_percent, minimum_profitable_price,
           minimum_difference_ngn, created_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
         )
+        ON CONFLICT (idempotency_key) DO NOTHING
         RETURNING id, created_at, execution_status, execution_message`,
         [
           scanId,
+          `${scanId}:${proposal.ownAdId}:${proposal.proposedPrice}`,
           proposal.tokenId,
           proposal.currencyId,
           proposal.side,
@@ -217,6 +225,7 @@ async function persistProposals(
           startedAt,
         ],
       );
+      if ((result.rowCount ?? 0) === 0) continue;
       stored.push({
         ...proposal,
         id: result.rows[0].id,
