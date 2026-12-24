@@ -230,7 +230,7 @@ describe("P2P market scanning scope and rate-limit status", () => {
       };
     });
 
-    await scanP2PMarket(600, new Map(), 30, { tokenId: "BTC", side: "0" });
+    await scanP2PMarket(600, new Map(), { tokenId: "BTC", side: "0" });
 
     const bodies = bybitRequestMock.mock.calls.map(([, , body]) => body as { tokenId?: string; side?: string });
     // Only BTC/NGN buy-side requests are issued; USDT and sell-side are never reached.

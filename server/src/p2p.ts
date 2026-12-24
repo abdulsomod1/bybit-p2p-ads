@@ -104,14 +104,6 @@ export type P2PAdRepricingConfig = {
   currencyId: "NGN";
   side: "0" | "1";
   enabled: boolean;
-  referencePrice: string | null;
-  minimumMarginPercent: string | null;
-  competitiveOffsetNgn: string;
-  minimumDifferenceNgn: string;
-  minimumCompetitorLiquidityNgn: string;
-  minRecentOrderNum: number;
-  minRecentExecuteRate: string;
-  referenceUpdatedAt: string | null;
   pauseReason?: string | null;
 };
 
@@ -189,7 +181,6 @@ const pageSize = 300;
 const ownAdsPageSize = 30;
 const maximumPages = 100;
 const priceScale = 10n ** 10n;
-const percentScale = 10_000n;
 let requestQueue: Promise<void> = Promise.resolve();
 let nextP2PRequestAt = 0;
 
@@ -243,15 +234,6 @@ export function ngnUnits(value: string, label: string): bigint {
   return BigInt(match[1]) * priceScale + BigInt(fraction || "0");
 }
 
-function percentUnits(value: string, label: string): bigint {
-  const match = /^(?:0|[1-9]\d*)(?:\.(\d{1,4}))?$/.exec(value);
-  if (!match) throw new Error(`${label} must be a non-negative percentage with at most 4 decimals`);
-  const [whole, fraction = ""] = value.split(".");
-  const units = BigInt(whole) * percentScale + BigInt(fraction.padEnd(4, "0") || "0");
-  if (units > 100n * percentScale) throw new Error(`${label} must not exceed 100 percent`);
-  return units;
-}
-
 function formatNgnUnits(value: bigint): string {
   const negative = value < 0n;
   const absolute = negative ? -value : value;
@@ -259,34 +241,6 @@ function formatNgnUnits(value: bigint): string {
   let fraction = (absolute % priceScale).toString().padStart(10, "0").replace(/0+$/, "");
   if (fraction.length < 2) fraction = fraction.padEnd(2, "0");
   return `${negative ? "-" : ""}${whole}.${fraction}`;
-}
-
-function formatPercentUnits(value: bigint): string {
-  const negative = value < 0n;
-  const absolute = negative ? -value : value;
-  const whole = (absolute / percentScale).toString();
-  const fraction = (absolute % percentScale).toString().padStart(4, "0").replace(/0+$/, "");
-  return `${negative ? "-" : ""}${fraction ? `${whole}.${fraction}` : whole}`;
-}
-
-function percentageOf(referencePrice: bigint, percent: bigint): bigint {
-  return referencePrice * percent / (100n * percentScale);
-}
-
-export function calculateMinimumProfitablePrice(
-  side: "0" | "1",
-  referencePrice: string,
-  minimumMarginPercent: string,
-): string {
-  const reference = ngnUnits(referencePrice, "Advertisement reference price");
-  const margin = percentUnits(minimumMarginPercent, "Minimum profit margin");
-  if (reference <= 0n) throw new Error("Advertisement reference price must be greater than zero");
-  const requiredMargin = percentageOf(reference, margin);
-  const minimum = side === "1"
-    ? reference + (reference * margin + 100n * percentScale - 1n) / (100n * percentScale)
-    : reference - requiredMargin;
-  if (minimum <= 0n) throw new Error("Minimum margin leaves no positive permissible buy price");
-  return formatNgnUnits(minimum);
 }
 
 function assertP2PCredentials(): void {
@@ -564,9 +518,7 @@ export async function fetchP2PUserPayments(): Promise<P2PPayment[]> {
 export function buildP2PPriceProposals(
   ownAds: P2PAd[],
   marketAdsByKey: ReadonlyMap<string, P2PAd[]>,
-  repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
   largeChangeThresholdNgn: number,
-  referenceMaximumAgeDays: number,
 ): P2PPriceProposal[] {
   const ownUserIds = new Set(ownAds.flatMap((ad) => ad.userId ? [ad.userId] : []));
   const threshold = ngnUnits(String(largeChangeThresholdNgn), "Large-change threshold");
@@ -579,26 +531,10 @@ export function buildP2PPriceProposals(
     if (ownAd.currencyId !== "NGN" || !ownAd.payments.length
       || !ownAd.minAmount || !ownAd.maxAmount) continue;
 
-    const repricingConfig = repricingConfigs.get(ownAd.id);
-    if (!repricingConfig || !repricingConfig.referencePrice
-      || !repricingConfig.minimumMarginPercent || !repricingConfig.referenceUpdatedAt) continue;
-    if (repricingConfig.tokenId !== ownAd.tokenId
-      || repricingConfig.currencyId !== ownAd.currencyId
-      || repricingConfig.side !== ownAd.side) continue;
-
-    const referenceUpdatedAt = new Date(repricingConfig.referenceUpdatedAt).getTime();
-    if (!Number.isFinite(referenceUpdatedAt)
-      || Date.now() - referenceUpdatedAt > referenceMaximumAgeDays * 86_400_000
-      || referenceUpdatedAt > Date.now() + 30_000) continue;
-
     const marketKey = `${ownAd.tokenId}:${ownAd.currencyId}:${ownAd.side}`;
     const ownPaymentTypes = new Set(ownAd.payments);
     const ownMinimumAmount = ngnUnits(ownAd.minAmount, `Own ad ${ownAd.id} minimum amount`);
     const ownMaximumAmount = ngnUnits(ownAd.maxAmount, `Own ad ${ownAd.id} maximum amount`);
-    const minimumLiquidity = ngnUnits(
-      repricingConfig.minimumCompetitorLiquidityNgn,
-      `Ad ${ownAd.id} minimum competitor liquidity`,
-    );
     const candidates = (marketAdsByKey.get(marketKey) ?? []).filter((ad) => {
       if (ad.id === ownAd.id
         || (ad.userId && ownUserIds.has(ad.userId))
@@ -610,35 +546,15 @@ export function buildP2PPriceProposals(
         || !ad.authTag.includes("VA")
         || ad.authTag.includes("BA")
         || !ad.payments.some((paymentType) => ownPaymentTypes.has(paymentType))
-        || !ad.minAmount || !ad.maxAmount || !ad.lastQuantity) return false;
-
-      const recentOrderCount = ad.recentOrderNum === undefined
-        ? undefined
-        : Number(ad.recentOrderNum);
-      const recentExecuteRate = ad.recentExecuteRate === undefined
-        ? undefined
-        : Number(ad.recentExecuteRate);
-      if ((recentOrderCount === undefined && repricingConfig.minRecentOrderNum > 0)
-        || (recentOrderCount !== undefined
-          && (!Number.isFinite(recentOrderCount)
-            || recentOrderCount < repricingConfig.minRecentOrderNum))
-        || (recentExecuteRate === undefined
-          && Number(repricingConfig.minRecentExecuteRate) > 0)
-        || (recentExecuteRate !== undefined
-          && (!Number.isFinite(recentExecuteRate)
-            || recentExecuteRate < Number(repricingConfig.minRecentExecuteRate)))) return false;
+        || !ad.minAmount || !ad.maxAmount) return false;
 
       try {
         const competitorMinimum = ngnUnits(ad.minAmount, `Competitor ad ${ad.id} minimum amount`);
         const competitorMaximum = ngnUnits(ad.maxAmount, `Competitor ad ${ad.id} maximum amount`);
         const competitorPrice = ngnUnits(ad.price, `Competitor ad ${ad.id} price`);
-        const competitorQuantity = ngnUnits(ad.lastQuantity, `Competitor ad ${ad.id} available quantity`);
-        const availableQuote = competitorPrice * competitorQuantity / priceScale;
         return competitorPrice > 0n
           && competitorMinimum <= ownMaximumAmount
-          && competitorMaximum >= ownMinimumAmount
-          && availableQuote >= ownMinimumAmount
-          && availableQuote >= minimumLiquidity;
+          && competitorMaximum >= ownMinimumAmount;
       } catch {
         return false;
       }
@@ -662,39 +578,15 @@ export function buildP2PPriceProposals(
     if (currentPrice <= 0n || targetPrice <= 0n) {
       throw new Error(`Invalid price returned for ad ${ownAd.id} or competitor ${competitor.id}`);
     }
-    const offset = ngnUnits(
-      repricingConfig.competitiveOffsetNgn,
-      `Ad ${ownAd.id} competitive offset`,
-    );
-    const proposedPrice = ownAd.side === "1" ? targetPrice - offset : targetPrice + offset;
-    if (proposedPrice <= 0n) continue;
-
-    const referencePrice = ngnUnits(repricingConfig.referencePrice, `Ad ${ownAd.id} reference price`);
-    const marginPercent = percentUnits(
-      repricingConfig.minimumMarginPercent,
-      `Ad ${ownAd.id} minimum margin`,
-    );
-    if (referencePrice <= 0n) continue;
-    if (ownAd.side === "0" && marginPercent >= 100n * percentScale) continue;
-    const minimumProfitablePriceText = calculateMinimumProfitablePrice(
-      ownAd.side,
-      repricingConfig.referencePrice,
-      repricingConfig.minimumMarginPercent,
-    );
-    const minimumProfitablePrice = ngnUnits(minimumProfitablePriceText, "Minimum profitable price");
-    if (minimumProfitablePrice <= 0n) continue;
-    if ((ownAd.side === "1" && proposedPrice < minimumProfitablePrice)
-      || (ownAd.side === "0" && proposedPrice > minimumProfitablePrice)) continue;
+    if ((ownAd.side === "1" && currentPrice <= targetPrice)
+      || (ownAd.side === "0" && currentPrice >= targetPrice)) continue;
+    const proposedPrice = targetPrice;
 
     const actualDelta = currentPrice > proposedPrice
       ? currentPrice - proposedPrice
       : proposedPrice - currentPrice;
     // Price-change deduplication: no update is needed when prices already match.
     if (actualDelta === 0n) continue;
-    const estimatedProfit = ownAd.side === "1"
-      ? proposedPrice - referencePrice
-      : referencePrice - proposedPrice;
-    const projectedMargin = estimatedProfit * (100n * percentScale) / referencePrice;
     proposals.push({
       tokenId: ownAd.tokenId,
       currencyId: "NGN",
@@ -708,10 +600,10 @@ export function buildP2PPriceProposals(
       priceDeltaNgn: formatNgnUnits(actualDelta),
       largeChange: actualDelta > threshold,
       matchingPaymentTypes,
-      estimatedProfitPerToken: formatNgnUnits(estimatedProfit),
-      projectedMarginPercent: formatPercentUnits(projectedMargin),
-      minimumProfitablePrice: formatNgnUnits(minimumProfitablePrice),
-      minimumDifferenceNgn: repricingConfig.minimumDifferenceNgn,
+      estimatedProfitPerToken: "0",
+      projectedMarginPercent: "0",
+      minimumProfitablePrice: "0",
+      minimumDifferenceNgn: "0",
     });
   }
   return proposals;
@@ -781,7 +673,6 @@ export async function verifyP2PLivePermissions(): Promise<{
 export async function scanP2PMarket(
   largeChangeThresholdNgn: number,
   repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
-  referenceMaximumAgeDays: number,
   marketScope?: P2PMarketScope,
 ): Promise<{
   proposals: P2PPriceProposal[];
@@ -824,9 +715,7 @@ export async function scanP2PMarket(
   const proposals = buildP2PPriceProposals(
     ownAds,
     marketAdsByKey,
-    repricingConfigs,
     largeChangeThresholdNgn,
-    referenceMaximumAgeDays,
   );
   logger.info({
     proposalCount: proposals.length,

@@ -3,7 +3,6 @@ import { logger } from "./logger.js";
 import { pool } from "./db.js";
 import { config, MIN_P2P_SCAN_INTERVAL_MS } from "./config.js";
 import {
-  ngnUnits,
   scanP2PMarket,
   type P2PAdRepricingConfig,
   type P2PPriceProposal,
@@ -314,14 +313,12 @@ async function runAutomaticProposalUpdates(
       }
 
       const repricingConfig = repricingConfigs.get(proposal.ownAdId);
-      if (!repricingConfig?.enabled) continue;
-      if (repricingConfig.pauseReason) {
-        await updateProposalStatus(proposal, "paused", repricingConfig.pauseReason);
+      if (!repricingConfig) {
+        await updateProposalStatus(proposal, "skipped", "Target advertisement configuration is missing.");
         continue;
       }
-      if (ngnUnits(proposal.priceDeltaNgn, "Proposed price difference")
-        < ngnUnits(repricingConfig.minimumDifferenceNgn, "Configured minimum price difference")) {
-        await updateProposalStatus(proposal, "skipped", "Difference is below this ad's configured minimum.");
+      if (repricingConfig.pauseReason) {
+        await updateProposalStatus(proposal, "paused", repricingConfig.pauseReason);
         continue;
       }
       if (automaticAdsInFlight.has(proposal.ownAdId)) {
@@ -387,7 +384,6 @@ function resolveMarketScope(
 /** Logs when a new market leader appears or the leader's price moves. */
 function trackMarketLeaders(
   proposals: readonly StoredP2PProposal[],
-  repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
 ): void {
   for (const proposal of proposals) {
     const marketKey = `${proposal.tokenId}:NGN:${proposal.side}`;
@@ -407,16 +403,9 @@ function trackMarketLeaders(
         proposedPrice: proposal.proposedPrice,
       }, "Market leader price changed");
     }
-    const repricingConfig = repricingConfigs.get(proposal.ownAdId);
-    const offset = repricingConfig ? Number(repricingConfig.competitiveOffsetNgn) : 0;
-    const leaderPrice = Number.isFinite(offset)
-      ? (proposal.side === "1"
-        ? Number(proposal.proposedPrice) + offset
-        : Number(proposal.proposedPrice) - offset)
-      : Number(proposal.proposedPrice);
     lastMarketLeaders.set(marketKey, {
       adId: proposal.competitorAdId,
-      price: String(leaderPrice),
+      price: proposal.proposedPrice,
     });
   }
 }
@@ -431,10 +420,7 @@ export function scanAndStoreP2PProposals(
   logger.info({ scanId }, "P2P market scan started");
   activeScan = Promise.all([
     pool.query(
-      `SELECT ad_id, token_id, currency_id, side, enabled, reference_price,
-              minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
-              minimum_competitor_liquidity_ngn, min_recent_order_num,
-              min_recent_execute_rate, pricing_parameters_updated_at, pause_reason
+      `SELECT ad_id, token_id, currency_id, side, enabled, pause_reason
        FROM public.p2p_ad_repricing_configs`,
     ),
     getActiveTargetAd().catch((error: unknown) => {
@@ -451,29 +437,6 @@ export function scanAndStoreP2PProposals(
     } else {
       logger.warn({ scanId }, "No active verified target advertisement is configured; ad updates are blocked");
     }
-    const now = Date.now();
-    for (const row of configResult.rows) {
-      if (!row.enabled) continue;
-      const inputsUpdatedAt = row.pricing_parameters_updated_at
-        ? new Date(row.pricing_parameters_updated_at as Date).getTime()
-        : Number.NaN;
-      const stale = !row.reference_price
-        || !row.minimum_margin_percent
-        || !Number.isFinite(inputsUpdatedAt)
-        || now - inputsUpdatedAt > config.p2pReferenceMaximumAgeDays * 86_400_000
-        || inputsUpdatedAt > now + 30_000;
-      if (stale && !row.pause_reason) {
-        await pool.query(
-          `UPDATE public.p2p_ad_repricing_configs
-           SET pause_reason = 'Reference price or minimum margin is missing, invalid, or stale',
-               paused_at = NOW(),
-               updated_at = NOW()
-           WHERE ad_id = $1 AND enabled = TRUE AND pause_reason IS NULL`,
-          [row.ad_id],
-        );
-        row.pause_reason = "Reference price or minimum margin is missing, invalid, or stale";
-      }
-    }
     const repricingConfigs = new Map<string, P2PAdRepricingConfig>(
       configResult.rows.map((row) => [row.ad_id as string, {
         adId: row.ad_id as string,
@@ -481,19 +444,9 @@ export function scanAndStoreP2PProposals(
         currencyId: row.currency_id as "NGN",
         side: row.side === 0 ? "0" : "1",
         enabled: row.enabled as boolean,
-        referencePrice: row.reference_price === null ? null : String(row.reference_price),
-        minimumMarginPercent: row.minimum_margin_percent === null
+        pauseReason: row.pause_reason === "Reference price or minimum margin is missing, invalid, or stale"
           ? null
-          : String(row.minimum_margin_percent),
-        competitiveOffsetNgn: String(row.competitive_offset_ngn),
-        minimumDifferenceNgn: String(row.minimum_difference_ngn),
-        minimumCompetitorLiquidityNgn: String(row.minimum_competitor_liquidity_ngn),
-        minRecentOrderNum: row.min_recent_order_num as number,
-        minRecentExecuteRate: String(row.min_recent_execute_rate),
-        referenceUpdatedAt: row.pricing_parameters_updated_at
-          ? new Date(row.pricing_parameters_updated_at as Date).toISOString()
-          : null,
-        pauseReason: row.pause_reason as string | null,
+          : row.pause_reason as string | null,
       }]),
     );
     const marketScope = config.p2pScanTargetMarketOnly
@@ -502,7 +455,6 @@ export function scanAndStoreP2PProposals(
     const scanResult = await scanP2PMarket(
       config.p2pLargeChangeThresholdNgn,
       repricingConfigs,
-      config.p2pReferenceMaximumAgeDays,
       marketScope,
     );
     return {
@@ -560,7 +512,7 @@ export function scanAndStoreP2PProposals(
         }
       }
       recordScanCompletion(stored.length, durationMs);
-      trackMarketLeaders(stored, repricingConfigs);
+      trackMarketLeaders(stored);
       const automaticRun = runAutomaticProposalUpdates(scanId, stored, repricingConfigs);
       if (waitForAutomaticUpdates) {
         await automaticRun;

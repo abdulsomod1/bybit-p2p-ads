@@ -1,5 +1,4 @@
-// Temporary seed: creates a repricing config for the mock own ad (id 900001)
-// so the comparison engine can generate a proposal in DRY-RUN validation.
+// Temporary seed for the mock own ad (id 900001) in repricing validation.
 import dotenv from "dotenv";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,11 +21,13 @@ try {
        minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
        minimum_competitor_liquidity_ngn, min_recent_order_num, min_recent_execute_rate,
        pricing_parameters_updated_at, updated_by
-     ) VALUES ('900001', 'USDT', 'NGN', 1, TRUE, 1500, 5, 1, 1, 0, 10, 80, NOW(), 'validation-seed')
+     ) VALUES ('900001', 'USDT', 'NGN', 1, TRUE, NULL, NULL, 0, 0.01, 0, 0, 0, NOW(), 'validation-seed')
      ON CONFLICT (ad_id) DO UPDATE SET
        enabled = TRUE,
-       reference_price = 1500,
-       minimum_margin_percent = 5,
+       reference_price = NULL,
+       minimum_margin_percent = NULL,
+       competitive_offset_ngn = 0,
+       minimum_difference_ngn = 0.01,
        pricing_parameters_updated_at = NOW(),
        pause_reason = NULL,
        paused_at = NULL`,

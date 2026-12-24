@@ -5,7 +5,6 @@ import { pool } from "./db.js";
 import { BybitRequestError } from "./bybit.js";
 import {
   buildAdUpdatePayload,
-  calculateMinimumProfitablePrice,
   fetchOwnAds,
   fetchP2PAdDetails,
   fetchP2PUserPayments,
@@ -328,206 +327,13 @@ export async function stopP2PLiveMode(
   }
 }
 
-export type P2PAdRepricingSettings = {
+type P2PAdRepricingSettings = {
   adId: string;
   tokenId: "BTC" | "USDT";
   currencyId: "NGN";
   side: "0" | "1";
-  enabled: boolean;
-  referencePrice: string | null;
-  minimumMarginPercent: string | null;
-  competitiveOffsetNgn: string;
-  minimumDifferenceNgn: string;
-  minimumCompetitorLiquidityNgn: string;
-  minRecentOrderNum: number;
-  minRecentExecuteRate: string;
-  pricingParametersUpdatedAt: string | null;
   pauseReason: string | null;
 };
-
-export type P2PAdRepricingSettingsInput = Omit<
-  P2PAdRepricingSettings,
-  "pricingParametersUpdatedAt" | "pauseReason"
->;
-
-export async function listP2PAdRepricingSettings(): Promise<P2PAdRepricingSettings[]> {
-  const result = await pool.query(
-    `SELECT ad_id, token_id, currency_id, side, enabled, reference_price,
-            minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
-            minimum_competitor_liquidity_ngn, min_recent_order_num,
-            min_recent_execute_rate, pricing_parameters_updated_at, pause_reason
-     FROM public.p2p_ad_repricing_configs
-     ORDER BY ad_id`,
-  );
-  return result.rows.map((row) => ({
-    adId: row.ad_id as string,
-    tokenId: row.token_id as "BTC" | "USDT",
-    currencyId: row.currency_id as "NGN",
-    side: row.side === 0 ? "0" : "1",
-    enabled: row.enabled as boolean,
-    referencePrice: row.reference_price === null ? null : String(row.reference_price),
-    minimumMarginPercent: row.minimum_margin_percent === null
-      ? null
-      : String(row.minimum_margin_percent),
-    competitiveOffsetNgn: String(row.competitive_offset_ngn),
-    minimumDifferenceNgn: String(row.minimum_difference_ngn),
-    minimumCompetitorLiquidityNgn: String(row.minimum_competitor_liquidity_ngn),
-    minRecentOrderNum: Number(row.min_recent_order_num),
-    minRecentExecuteRate: String(row.min_recent_execute_rate),
-    pricingParametersUpdatedAt: row.pricing_parameters_updated_at
-      ? new Date(row.pricing_parameters_updated_at as Date).toISOString()
-      : null,
-    pauseReason: row.pause_reason as string | null,
-  }));
-}
-
-export async function saveP2PAdRepricingSettings(
-  actor: string,
-  input: P2PAdRepricingSettingsInput,
-  requestId?: string,
-): Promise<P2PAdRepricingSettings> {
-  if (!liveAdIdPattern.test(input.adId)
-    || !["BTC", "USDT"].includes(input.tokenId)
-    || input.currencyId !== "NGN"
-    || (input.side !== "0" && input.side !== "1")) {
-    throw new P2PLiveError("Advertisement identity is invalid");
-  }
-  try {
-    if (input.referencePrice !== null) {
-      if (ngnUnits(input.referencePrice, "Advertisement reference price") <= 0n) {
-        throw new P2PLiveError("Reference price must be greater than zero");
-      }
-    }
-    if (input.minimumMarginPercent !== null) {
-      if (!/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(input.minimumMarginPercent)
-        || Number(input.minimumMarginPercent) > 100) {
-        throw new P2PLiveError("Minimum margin must be between 0 and 100 percent with at most 4 decimals");
-      }
-    }
-    if (ngnUnits(input.competitiveOffsetNgn, "Competitive offset") < 0n
-      || ngnUnits(input.minimumDifferenceNgn, "Minimum price difference") <= 0n
-      || ngnUnits(input.minimumCompetitorLiquidityNgn, "Minimum competitor liquidity") < 0n) {
-      throw new P2PLiveError("Advertisement repricing thresholds are invalid");
-    }
-    if (!Number.isSafeInteger(input.minRecentOrderNum) || input.minRecentOrderNum < 0
-      || !/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(input.minRecentExecuteRate)
-      || Number(input.minRecentExecuteRate) > 100) {
-      throw new P2PLiveError("Competitor activity thresholds are invalid");
-    }
-  } catch (error) {
-    if (error instanceof P2PLiveError) throw error;
-    throw new P2PLiveError(error instanceof Error ? error.message : "Advertisement repricing settings are invalid");
-  }
-
-  if (input.enabled && (!input.referencePrice || input.minimumMarginPercent === null)) {
-    throw new P2PLiveError("Set and confirm this ad's reference price and minimum margin before enabling it");
-  }
-  if (input.enabled && input.side === "0" && Number(input.minimumMarginPercent) >= 100) {
-    throw new P2PLiveError("A buy-ad minimum margin must be less than 100 percent");
-  }
-  const ad = (await fetchOwnAds(input.tokenId, input.side)).find((candidate) =>
-    candidate.id === input.adId
-    && candidate.tokenId === input.tokenId
-    && candidate.currencyId === input.currencyId
-    && candidate.side === input.side,
-  );
-  if (!ad) throw new P2PLiveError("Advertisement is not present in the authenticated Bybit account", 404);
-  if (input.enabled && (ad.status !== 10 || ad.priceType !== "0")) {
-    throw new P2PLiveError("Only active fixed-price advertisements can be enabled for repricing");
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`p2p-live-ad:${input.adId}`]);
-    const saved = await client.query(
-      `INSERT INTO public.p2p_ad_repricing_configs (
-        ad_id, token_id, currency_id, side, enabled, reference_price,
-        minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
-        minimum_competitor_liquidity_ngn, min_recent_order_num, min_recent_execute_rate,
-        pricing_parameters_updated_at, pause_reason, paused_at, updated_by, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NULL, NULL, $13, NOW())
-      ON CONFLICT (ad_id) DO UPDATE SET
-        token_id = EXCLUDED.token_id,
-        currency_id = EXCLUDED.currency_id,
-        side = EXCLUDED.side,
-        enabled = EXCLUDED.enabled,
-        reference_price = EXCLUDED.reference_price,
-        minimum_margin_percent = EXCLUDED.minimum_margin_percent,
-        competitive_offset_ngn = EXCLUDED.competitive_offset_ngn,
-        minimum_difference_ngn = EXCLUDED.minimum_difference_ngn,
-        minimum_competitor_liquidity_ngn = EXCLUDED.minimum_competitor_liquidity_ngn,
-        min_recent_order_num = EXCLUDED.min_recent_order_num,
-        min_recent_execute_rate = EXCLUDED.min_recent_execute_rate,
-        pricing_parameters_updated_at = NOW(),
-        pause_reason = NULL,
-        paused_at = NULL,
-        updated_by = EXCLUDED.updated_by,
-        updated_at = NOW()
-      RETURNING ad_id, token_id, currency_id, side, enabled, reference_price,
-                minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
-                minimum_competitor_liquidity_ngn, min_recent_order_num,
-                min_recent_execute_rate, pricing_parameters_updated_at, pause_reason`,
-      [
-        input.adId,
-        input.tokenId,
-        input.currencyId,
-        Number(input.side),
-        input.enabled,
-        input.referencePrice,
-        input.minimumMarginPercent,
-        input.competitiveOffsetNgn,
-        input.minimumDifferenceNgn,
-        input.minimumCompetitorLiquidityNgn,
-        input.minRecentOrderNum,
-        input.minRecentExecuteRate,
-        actor,
-      ],
-    );
-    const row = saved.rows[0];
-    await insertAuditEvent(client, requestId, actor, "p2p_ad_repricing_config_saved", "success", {
-      adId: input.adId,
-      enabled: input.enabled,
-      referencePrice: input.referencePrice,
-      minimumMarginPercent: input.minimumMarginPercent,
-      competitiveOffsetNgn: input.competitiveOffsetNgn,
-      minimumDifferenceNgn: input.minimumDifferenceNgn,
-      pricingParametersUpdatedAt: row.pricing_parameters_updated_at,
-    });
-    await client.query("COMMIT");
-    return {
-      adId: row.ad_id as string,
-      tokenId: row.token_id as "BTC" | "USDT",
-      currencyId: row.currency_id as "NGN",
-      side: row.side === 0 ? "0" : "1",
-      enabled: row.enabled as boolean,
-      referencePrice: row.reference_price === null ? null : String(row.reference_price),
-      minimumMarginPercent: row.minimum_margin_percent === null
-        ? null
-        : String(row.minimum_margin_percent),
-      competitiveOffsetNgn: String(row.competitive_offset_ngn),
-      minimumDifferenceNgn: String(row.minimum_difference_ngn),
-      minimumCompetitorLiquidityNgn: String(row.minimum_competitor_liquidity_ngn),
-      minRecentOrderNum: Number(row.min_recent_order_num),
-      minRecentExecuteRate: String(row.min_recent_execute_rate),
-      pricingParametersUpdatedAt: row.pricing_parameters_updated_at
-        ? new Date(row.pricing_parameters_updated_at as Date).toISOString()
-        : null,
-      pauseReason: row.pause_reason as string | null,
-    };
-  } catch (error) {
-    try {
-      await client.query("ROLLBACK");
-    } catch (rollbackError) {
-      logger.error({
-        errorName: rollbackError instanceof Error ? rollbackError.name : "UnknownError",
-      }, "Failed to roll back P2P ad repricing settings");
-    }
-    throw error;
-  } finally {
-    client.release();
-  }
-}
 
 export async function setP2PAutomaticRepricing(
   actor: string,
@@ -568,18 +374,21 @@ export async function setP2PAutomaticRepricing(
       throw new P2PLiveError("Enable LIVE mode and clear emergency STOP before automatic repricing", 409);
     }
     if (enabled) {
-      const activeConfigs = await client.query(
-        `SELECT COUNT(*)::integer AS count
+      const targetAdId = await getActiveTargetAdId();
+      if (!targetAdId) {
+        throw new P2PLiveError("Verify a target advertisement before enabling automatic repricing", 409);
+      }
+      const targetConfig = await client.query(
+        `SELECT 1
          FROM public.p2p_ad_repricing_configs
-         WHERE enabled = TRUE
-           AND reference_price IS NOT NULL
-           AND minimum_margin_percent IS NOT NULL
-           AND pause_reason IS NULL
-           AND pricing_parameters_updated_at >= NOW() - ($1::integer * INTERVAL '1 day')`,
-        [config.p2pReferenceMaximumAgeDays],
+         WHERE ad_id = $1
+           AND (pause_reason IS NULL OR pause_reason =
+             'Reference price or minimum margin is missing, invalid, or stale')
+         FOR UPDATE`,
+        [targetAdId],
       );
-      if (Number(activeConfigs.rows[0]?.count ?? 0) === 0) {
-        throw new P2PLiveError("Enable at least one ad with a fresh reference price and minimum margin first", 409);
+      if (!targetConfig.rowCount) {
+        throw new P2PLiveError("The target advertisement is paused; resolve its safety issue before enabling repricing", 409);
       }
     }
     const updated = await client.query(
@@ -618,34 +427,6 @@ export async function setP2PAutomaticRepricing(
   } finally {
     client.release();
   }
-}
-
-/**
- * Resets the daily update rate limit counter by removing today's p2p_live_ad_update_started audit events.
- * This allows continuing ad updates when the daily limit has been reached.
- */
-export async function resetP2PDailyUpdateLimit(requestId: string | undefined, actor: string): Promise<{ deletedCount: number }> {
-  const result = await pool.query(
-    `DELETE FROM public.audit_events
-     WHERE action = 'p2p_live_ad_update_started'
-       AND created_at >= NOW() - INTERVAL '1 day'`,
-  );
-  await pool.query(
-    `DELETE FROM public.audit_events
-     WHERE action = 'p2p_live_ad_update_succeeded'
-       AND created_at >= NOW() - INTERVAL '1 day'`,
-  );
-  await pool.query(
-    `DELETE FROM public.audit_events
-     WHERE action = 'p2p_live_ad_update_failed'
-       AND created_at >= NOW() - INTERVAL '1 day'`,
-  );
-  logger.info({
-    requestId,
-    actor,
-    deletedCount: result.rowCount ?? 0,
-  }, "P2P daily update limit counter reset");
-  return { deletedCount: result.rowCount ?? 0 };
 }
 
 export async function getP2PAutomationMetrics(): Promise<{
@@ -752,7 +533,7 @@ export function validateLiveAdUpdate(
   ad: P2PAd,
   limits: P2PLiveLimits,
   repricing: P2PAdRepricingSettings,
-  now = Date.now(),
+  _now = Date.now(),
 ): void {
   if (!liveAdIdPattern.test(proposal.ownAdId) || ad.id !== proposal.ownAdId) {
     throw new P2PLiveError("Advertisement ID did not match the stored proposal");
@@ -766,23 +547,12 @@ export function validateLiveAdUpdate(
   if ((proposal.side !== "0" && proposal.side !== "1") || ad.side !== proposal.side) {
     throw new P2PLiveError("Advertisement trading direction did not match the stored proposal");
   }
-  if (!repricing.enabled
-    || repricing.adId !== proposal.ownAdId
+  if (repricing.adId !== proposal.ownAdId
     || repricing.tokenId !== proposal.tokenId
     || repricing.currencyId !== proposal.currencyId
     || repricing.side !== proposal.side
     || repricing.pauseReason) {
     throw new P2PLiveError("Automatic repricing is disabled or paused for this advertisement", 409);
-  }
-  if (!repricing.referencePrice || repricing.minimumMarginPercent === null
-    || !repricing.pricingParametersUpdatedAt) {
-    throw new P2PLiveError("Advertisement reference price and minimum margin are required", 409);
-  }
-  const pricingInputsUpdatedAt = new Date(repricing.pricingParametersUpdatedAt).getTime();
-  if (!Number.isFinite(pricingInputsUpdatedAt)
-    || now - pricingInputsUpdatedAt > config.p2pReferenceMaximumAgeDays * 86_400_000
-    || pricingInputsUpdatedAt > now + 30_000) {
-    throw new P2PLiveError("Advertisement reference price or margin is stale; confirm the values again", 409, true);
   }
   if (ad.status !== 10 || ad.priceType !== "0") {
     throw new P2PLiveError("Only online fixed-price advertisements can be updated");
@@ -794,7 +564,6 @@ export function validateLiveAdUpdate(
   const currentPrice = ngnUnits(ad.price, "Current advertisement price");
   const proposalCurrentPrice = ngnUnits(proposal.currentPrice, "Proposal current price");
   const proposedPrice = ngnUnits(proposal.proposedPrice, "Proposed price");
-  const referencePrice = ngnUnits(repricing.referencePrice, "Advertisement reference price");
   const minPrice = ngnUnits(limits.minPriceNgn, "Configured minimum price");
   const maxPrice = ngnUnits(limits.maxPriceNgn, "Configured maximum price");
   const maxChange = ngnUnits(limits.maxChangeNgn, "Configured maximum price change");
@@ -812,26 +581,6 @@ export function validateLiveAdUpdate(
   }
   if (proposedPrice < minPrice || proposedPrice > maxPrice) {
     throw new P2PLiveError("Proposed price is outside the configured live price boundaries", 409, true);
-  }
-  let minimumProfitablePrice: bigint;
-  try {
-    minimumProfitablePrice = ngnUnits(
-      calculateMinimumProfitablePrice(
-        proposal.side,
-        repricing.referencePrice,
-        repricing.minimumMarginPercent,
-      ),
-      "Minimum profitable price",
-    );
-  } catch (error) {
-    throw new P2PLiveError(error instanceof Error ? error.message : "Minimum profit margin is invalid", 409);
-  }
-  if ((proposal.side === "1" && proposedPrice < minimumProfitablePrice)
-    || (proposal.side === "0" && proposedPrice > minimumProfitablePrice)) {
-    throw new P2PLiveError("Proposed price violates this advertisement's minimum profit margin", 409, true);
-  }
-  if (referencePrice <= 0n) {
-    throw new P2PLiveError("Advertisement reference price must be greater than zero", 409);
   }
   const actualChange = proposedPrice > currentPrice
     ? proposedPrice - currentPrice
@@ -854,9 +603,6 @@ export function validateLiveAdUpdate(
       409,
       true,
     );
-  }
-  if (actualChange < ngnUnits(repricing.minimumDifferenceNgn, "Minimum price difference")) {
-    throw new P2PLiveError("Price change is below this advertisement's configured minimum difference", 409);
   }
 }
 
@@ -928,10 +674,7 @@ async function getP2PAdRepricingSettings(
   adId: string,
 ): Promise<P2PAdRepricingSettings | null> {
   const result = await pool.query(
-    `SELECT ad_id, token_id, currency_id, side, enabled, reference_price,
-            minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
-            minimum_competitor_liquidity_ngn, min_recent_order_num,
-            min_recent_execute_rate, pricing_parameters_updated_at, pause_reason
+    `SELECT ad_id, token_id, currency_id, side, pause_reason
      FROM public.p2p_ad_repricing_configs
      WHERE ad_id = $1`,
     [adId],
@@ -943,20 +686,9 @@ async function getP2PAdRepricingSettings(
     tokenId: row.token_id as "BTC" | "USDT",
     currencyId: row.currency_id as "NGN",
     side: row.side === 0 ? "0" : "1",
-    enabled: row.enabled as boolean,
-    referencePrice: row.reference_price === null ? null : String(row.reference_price),
-    minimumMarginPercent: row.minimum_margin_percent === null
+    pauseReason: row.pause_reason === "Reference price or minimum margin is missing, invalid, or stale"
       ? null
-      : String(row.minimum_margin_percent),
-    competitiveOffsetNgn: String(row.competitive_offset_ngn),
-    minimumDifferenceNgn: String(row.minimum_difference_ngn),
-    minimumCompetitorLiquidityNgn: String(row.minimum_competitor_liquidity_ngn),
-    minRecentOrderNum: Number(row.min_recent_order_num),
-    minRecentExecuteRate: String(row.min_recent_execute_rate),
-    pricingParametersUpdatedAt: row.pricing_parameters_updated_at
-      ? new Date(row.pricing_parameters_updated_at as Date).toISOString()
-      : null,
-    pauseReason: row.pause_reason as string | null,
+      : row.pause_reason as string | null,
   };
 }
 
@@ -1083,15 +815,6 @@ async function recordUpdateStart(
       throw new P2PLiveError("This proposal has already been submitted; run a fresh scan before another update", 409);
     }
 
-    const updatesToday = await client.query(
-      `SELECT COUNT(*)::integer AS count
-       FROM public.audit_events
-       WHERE action = 'p2p_live_ad_update_started'
-         AND created_at >= NOW() - INTERVAL '1 day'`,
-    );
-    if (Number(updatesToday.rows[0]?.count ?? 0) >= config.p2pMaximumUpdatesPerDay) {
-      throw new P2PLiveError("The configured daily update limit has been reached", 429);
-    }
     const oneMinuteUpdates = await client.query(
       `SELECT COUNT(*)::integer AS count
        FROM public.audit_events
@@ -1226,20 +949,6 @@ export async function applyP2PPriceProposal(
   if (!perMinuteLimit.allowed) {
     throw new P2PLiveError(
       `The configured per-ad updates-per-minute limit has been reached${perMinuteLimit.reason ? `: ${perMinuteLimit.reason}` : ""}`,
-      429,
-    );
-  }
-
-  // Distributed rate-limit: daily total
-  const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-  const dailyLimit = await checkDistributedRateLimit(
-    `p2p:ratelimit:daily:${today}`,
-    config.p2pMaximumUpdatesPerDay,
-    86_400,
-  );
-  if (!dailyLimit.allowed) {
-    throw new P2PLiveError(
-      `The configured daily update limit has been reached${dailyLimit.reason ? `: ${dailyLimit.reason}` : ""}`,
       429,
     );
   }

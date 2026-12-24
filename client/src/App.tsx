@@ -3,7 +3,6 @@ import {
   api,
   Operation,
   OwnP2PAd,
-  P2PAdRepricingSettings,
   P2PAutomationMetrics,
   P2PLiveStatus,
   P2PScannerStatus,
@@ -23,30 +22,6 @@ type ConfigStatus = {
   p2pScanIntervalMs: number;
   p2pLargeChangeThresholdNgn: number;
 };
-type AdRepricingDraft = {
-  enabled: boolean;
-  referencePrice: string;
-  minimumMarginPercent: string;
-  competitiveOffsetNgn: string;
-  minimumDifferenceNgn: string;
-  minimumCompetitorLiquidityNgn: string;
-  minRecentOrderNum: string;
-  minRecentExecuteRate: string;
-};
-
-function createAdRepricingDraft(settings: P2PAdRepricingSettings | null): AdRepricingDraft {
-  return {
-    enabled: settings?.enabled ?? false,
-    referencePrice: settings?.referencePrice ?? "",
-    minimumMarginPercent: settings?.minimumMarginPercent ?? "",
-    competitiveOffsetNgn: settings?.competitiveOffsetNgn ?? "0",
-    minimumDifferenceNgn: settings?.minimumDifferenceNgn ?? "1",
-    minimumCompetitorLiquidityNgn: settings?.minimumCompetitorLiquidityNgn ?? "0",
-    minRecentOrderNum: String(settings?.minRecentOrderNum ?? 10),
-    minRecentExecuteRate: settings?.minRecentExecuteRate ?? "80",
-  };
-}
-
 function displayPrice(value: string): string {
   return value.includes(".") ? value.replace(/0+$/, "").replace(/\.$/, "") : value;
 }
@@ -84,7 +59,6 @@ function App() {
   const [ownAds, setOwnAds] = useState<OwnP2PAd[]>([]);
   const [ownAdsAvailable, setOwnAdsAvailable] = useState(false);
   const [proposals, setProposals] = useState<PriceProposal[]>([]);
-  const [adRepricingDrafts, setAdRepricingDrafts] = useState<Record<string, AdRepricingDraft>>({});
   const [busy, setBusy] = useState("");
   // Target Advertisement State
   const [targetAdState, setTargetAdState] = useState<TargetAdState | null>(null);
@@ -101,13 +75,8 @@ function App() {
     return () => window.removeEventListener("bybit-p2p-session-expired", handleSessionExpired);
   }, []);
 
-  const setOwnAdsWithDrafts = useCallback((ads: OwnP2PAd[]) => {
+  const setOwnAdsFromResponse = useCallback((ads: OwnP2PAd[]) => {
     setOwnAds(ads);
-    setAdRepricingDrafts((previous) => {
-      const next: Record<string, AdRepricingDraft> = {};
-      for (const ad of ads) next[ad.id] = previous[ad.id] ?? createAdRepricingDraft(ad.repricing);
-      return next;
-    });
   }, []);
 
   const refresh = useCallback(async () => {
@@ -132,7 +101,7 @@ function App() {
     }
     if (results[5].status === "fulfilled") {
       setOwnAdsAvailable(results[5].value.available);
-      setOwnAdsWithDrafts(results[5].value.ads);
+      setOwnAdsFromResponse(results[5].value.ads);
     }
     if (results[6].status === "fulfilled") setAutomationMetrics(results[6].value);
     if (results[7].status === "fulfilled") setTargetAdState(results[7].value);
@@ -148,7 +117,7 @@ function App() {
         ? uniqueMessages[0]!
         : `Some dashboard data could not be loaded: ${uniqueMessages.join("; ")}`);
     }
-  }, [setOwnAdsWithDrafts]);
+  }, [setOwnAdsFromResponse]);
 
   useEffect(() => {
     api.me()
@@ -240,7 +209,7 @@ function App() {
       setProposals(result.proposals);
       const currentAds = await api.p2pAds();
       setOwnAdsAvailable(currentAds.available);
-      setOwnAdsWithDrafts(currentAds.ads);
+      setOwnAdsFromResponse(currentAds.ads);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "P2P market scan failed");
     } finally {
@@ -263,7 +232,7 @@ function App() {
 
   async function setAutomaticRepricing(enabled: boolean) {
     if (enabled && !window.confirm(
-      "Enable AUTOMATIC LIVE repricing for the advertisements you have individually enabled? " +
+      "Enable AUTOMATIC LIVE repricing for the verified target advertisement? " +
       "Valid price changes will be submitted without per-change confirmation.",
     )) return;
     setError("");
@@ -278,47 +247,6 @@ function App() {
     } finally {
       setBusy("");
     }
-  }
-
-  async function saveAdRepricingSettings(ad: OwnP2PAd) {
-    const draft = adRepricingDrafts[ad.id];
-    if (!draft) return;
-    setError("");
-    setBusy(`settings:${ad.id}`);
-    try {
-      const result = await api.saveAdRepricingSettings(ad.id, {
-        adId: ad.id,
-        tokenId: ad.tokenId as "BTC" | "USDT",
-        currencyId: "NGN",
-        side: ad.side as "0" | "1",
-        enabled: draft.enabled,
-        referencePrice: draft.referencePrice.trim() || null,
-        minimumMarginPercent: draft.minimumMarginPercent.trim() || null,
-        competitiveOffsetNgn: draft.competitiveOffsetNgn,
-        minimumDifferenceNgn: draft.minimumDifferenceNgn,
-        minimumCompetitorLiquidityNgn: draft.minimumCompetitorLiquidityNgn,
-        minRecentOrderNum: Number(draft.minRecentOrderNum),
-        minRecentExecuteRate: draft.minRecentExecuteRate,
-      });
-      setAdRepricingDrafts((previous) => ({
-        ...previous,
-        [ad.id]: createAdRepricingDraft(result.settings),
-      }));
-      setOwnAds((previous) => previous.map((item) =>
-        item.id === ad.id ? { ...item, repricing: result.settings } : item,
-      ));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Unable to save advertisement settings");
-    } finally {
-      setBusy("");
-    }
-  }
-
-  function updateAdDraft(adId: string, field: keyof AdRepricingDraft, value: string | boolean) {
-    setAdRepricingDrafts((previous) => ({
-      ...previous,
-      [adId]: { ...previous[adId], [field]: value },
-    }));
   }
 
   async function emergencyStop() {
@@ -339,7 +267,7 @@ function App() {
     try {
       const result = await api.p2pAds();
       setOwnAdsAvailable(result.available);
-      setOwnAdsWithDrafts(result.ads);
+      setOwnAdsFromResponse(result.ads);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to retrieve your Bybit advertisements");
     } finally {
@@ -597,7 +525,7 @@ function App() {
           <p>
             {liveStatus?.mode === "live" && !liveStatus.emergencyStopped
               ? liveStatus.automaticRepricingEnabled
-                ? "Automatic repricing is ON for individually enabled, configured advertisements. Every update is checked against live limits."
+                ? "Automatic repricing is ON for the verified target advertisement. Every update is checked against live price and movement limits."
                 : "LIVE is armed, but automatic repricing is OFF. No ad changes happen until Auto is explicitly enabled."
               : "DRY-RUN is the default after every restart. No advertisement changes are sent until an admin enables LIVE."}
             {" "}Payments, order completion, asset release, withdrawals, and transfers are not automated.
@@ -757,9 +685,6 @@ function App() {
                   <table>
                     <thead><tr>
                       <th>Ad / market</th><th>Side / current</th><th>Min / max amount</th><th>Status</th>
-                      <th>Auto</th><th>Reference price</th><th>Min margin %</th><th>Offset</th>
-                      <th>Min difference</th><th>Min liquidity</th><th>Min orders</th>
-                      <th>Min completion %</th><th>Settings</th>
                     </tr></thead>
                     <tbody>
                       {ownAds.map((ad) => (
@@ -767,40 +692,14 @@ function App() {
                           <td><strong>{ad.id}</strong><br />{ad.tokenId}/{ad.currencyId}</td>
                           <td>{ad.side === "0" ? "Buy" : "Sell"}<br />₦{displayPrice(ad.price)}</td>
                           <td>₦{displayPrice(ad.minAmount)} / ₦{displayPrice(ad.maxAmount)}</td>
-                          <td>
-                            {ad.status === 10 ? "Online" : ad.status === 20 ? "Offline" : "Completed"}
-                            {ad.repricing?.pauseReason && <><br /><span className="status warning-text">Paused: {ad.repricing.pauseReason}</span></>}
-                            {ad.repricing?.pricingParametersUpdatedAt && (
-                              <><br /><small>Inputs confirmed {new Date(ad.repricing.pricingParametersUpdatedAt).toLocaleDateString()}</small></>
-                            )}
-                          </td>
-                          <td>
-                            <input
-                              aria-label={`Enable automatic repricing for ${ad.id}`}
-                              type="checkbox"
-                              checked={adRepricingDrafts[ad.id]?.enabled ?? false}
-                              onChange={(event) => updateAdDraft(ad.id, "enabled", event.target.checked)}
-                            />
-                          </td>
-                          <td><input aria-label={`Reference price for ${ad.id}`} type="number" min="0" step="0.00000001" value={adRepricingDrafts[ad.id]?.referencePrice ?? ""} onChange={(event) => updateAdDraft(ad.id, "referencePrice", event.target.value)} /></td>
-                          <td><input aria-label={`Minimum margin for ${ad.id}`} type="number" min="0" max="100" step="0.01" value={adRepricingDrafts[ad.id]?.minimumMarginPercent ?? ""} onChange={(event) => updateAdDraft(ad.id, "minimumMarginPercent", event.target.value)} /></td>
-                          <td><input aria-label={`Competitive offset for ${ad.id}`} type="number" min="0" step="0.01" value={adRepricingDrafts[ad.id]?.competitiveOffsetNgn ?? "0"} onChange={(event) => updateAdDraft(ad.id, "competitiveOffsetNgn", event.target.value)} /></td>
-                          <td><input aria-label={`Minimum difference for ${ad.id}`} type="number" min="0.01" step="0.01" value={adRepricingDrafts[ad.id]?.minimumDifferenceNgn ?? "1"} onChange={(event) => updateAdDraft(ad.id, "minimumDifferenceNgn", event.target.value)} /></td>
-                          <td><input aria-label={`Minimum liquidity for ${ad.id}`} type="number" min="0" step="1" value={adRepricingDrafts[ad.id]?.minimumCompetitorLiquidityNgn ?? "0"} onChange={(event) => updateAdDraft(ad.id, "minimumCompetitorLiquidityNgn", event.target.value)} /></td>
-                          <td><input aria-label={`Minimum recent orders for ${ad.id}`} type="number" min="0" step="1" value={adRepricingDrafts[ad.id]?.minRecentOrderNum ?? "10"} onChange={(event) => updateAdDraft(ad.id, "minRecentOrderNum", event.target.value)} /></td>
-                          <td><input aria-label={`Minimum completion rate for ${ad.id}`} type="number" min="0" max="100" step="0.01" value={adRepricingDrafts[ad.id]?.minRecentExecuteRate ?? "80"} onChange={(event) => updateAdDraft(ad.id, "minRecentExecuteRate", event.target.value)} /></td>
-                          <td>
-                            <button className="secondary" onClick={() => saveAdRepricingSettings(ad)} disabled={busy !== "" || ad.status !== 10 || ad.priceType !== "0"}>
-                              {busy === `settings:${ad.id}` ? "Saving..." : "Save"}
-                            </button>
-                          </td>
+                          <td>{ad.status === 10 ? "Online" : ad.status === 20 ? "Offline" : "Completed"}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               )}
-          <p>Enter a reference price per advertised token (for example, USDT for a USDT ad), including applicable fees. SELL minimum = reference × (1 + margin%); BUY maximum = reference × (1 − margin%). Saving is explicit; reference values are never inferred from market prices.</p>
+          <p>Only the verified target advertisement is eligible for automatic price updates. Other advertisements remain unchanged.</p>
         </section>
         <section className="panel">
           <div className="panel-head">
@@ -811,15 +710,15 @@ function App() {
           </div>
           <p>
             {liveStatus?.automaticRepricingEnabled
-              ? "Automatically enabled ads are repriced when a valid target passes their individual safety limits."
+              ? "The verified target ad is automatically repriced to match the best compatible verified advertiser."
               : "Market scans are read-only; no ad changes are made until LIVE and automatic repricing are explicitly enabled."}
             {" "}{status?.p2pAutoScanEnabled ? `Automatic scans target every ${formatScanInterval(liveStatus?.scanIntervalMs ?? status.p2pScanIntervalMs ?? 5_000)}.` : "Automatic scans are disabled."}
-            {" "}The target is the first returned Verified Advertiser (VA) ad that matches one of your ad's payment types; Bybit does not document the result ordering as a ranking guarantee.
+            {" "}The comparison selects the best price among matching online Verified Advertiser (VA) ads with compatible order limits; sellers use the lowest price and buyers the highest.
           </p>
           <p>Changes greater than ₦{status?.p2pLargeChangeThresholdNgn ?? 600} are flagged. Large changes also generate a server warning.</p>
           {proposals.some((proposal) => proposal.largeChange) && (
             <div className="alert warning" role="status">
-              Large proposed price change detected. Review the exact price below; no live update was made.
+              Large proposed price change detected. Configured live price boundaries and movement limits still apply.
             </div>
           )}
           {proposals.length === 0 ? <p className="empty">No price changes proposed yet. A proposal requires an online own ad and a matching verified competitor payment method.</p> : (
@@ -827,7 +726,6 @@ function App() {
               <table>
                 <thead><tr>
                   <th>Market / side</th><th>Own price</th><th>Competitor</th><th>Target price</th>
-                  <th>Profit / token</th><th>Projected margin</th><th>Required floor / ceiling</th>
                   <th>Change</th><th>Execution</th>
                 </tr></thead>
                 <tbody>
@@ -837,9 +735,6 @@ function App() {
                       <td>₦{displayPrice(proposal.currentPrice)}</td>
                       <td>{proposal.competitorNickname || proposal.competitorAdId}<br />{proposal.competitorAdId}</td>
                       <td><strong>₦{displayPrice(proposal.proposedPrice)}</strong></td>
-                      <td>₦{displayPrice(proposal.estimatedProfitPerToken)}</td>
-                      <td>{displayPrice(proposal.projectedMarginPercent)}%</td>
-                      <td>₦{displayPrice(proposal.minimumProfitablePrice)}</td>
                       <td>₦{displayPrice(proposal.priceDeltaNgn)}{proposal.largeChange && <><br /><span className="status warning-text">Large change</span></>}</td>
                       <td><span className={`status ${proposal.executionStatus === "updated" ? "success-text" : proposal.executionStatus === "failed" || proposal.executionStatus === "paused" ? "warning-text" : ""}`}>
                         {proposal.executionStatus === "updated" ? "Bybit confirmed" : proposal.executionStatus.toUpperCase()}

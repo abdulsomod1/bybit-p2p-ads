@@ -33,11 +33,8 @@ import {
   enableP2PLiveMode,
   getP2PLiveStatus,
   getP2PAutomationMetrics,
-  listP2PAdRepricingSettings,
   P2PLiveError,
-  resetP2PDailyUpdateLimit,
   resetP2PLiveModeAtStartup,
-  saveP2PAdRepricingSettings,
   setP2PAutomaticRepricing,
   stopP2PLiveMode,
 } from "./p2p-live.js";
@@ -371,49 +368,6 @@ app.get("/api/p2p/scanner/status", requireAuth, requireRole("admin"), async (_re
   }
 });
 
-app.post("/api/p2p/ads/:adId/repricing", requireAuth, requireRole("admin"), async (req, res) => {
-  const parsedId = z.string().regex(/^\d{1,32}$/).safeParse(req.params.adId);
-  const parsedBody = z.object({
-    tokenId: z.enum(["BTC", "USDT"]),
-    currencyId: z.literal("NGN"),
-    side: z.enum(["0", "1"]),
-    enabled: z.boolean(),
-    referencePrice: z.string().trim().min(1).max(40).nullable(),
-    minimumMarginPercent: z.string().trim().min(1).max(16).nullable(),
-    competitiveOffsetNgn: z.string().trim().min(1).max(40),
-    minimumDifferenceNgn: z.string().trim().min(1).max(40),
-    minimumCompetitorLiquidityNgn: z.string().trim().min(1).max(40),
-    minRecentOrderNum: z.number().int().min(0).max(1_000_000),
-    minRecentExecuteRate: z.string().trim().min(1).max(8),
-  }).safeParse(req.body);
-  if (!parsedId.success || !parsedBody.success) {
-    res.status(400).json({
-      error: { code: "VALIDATION_ERROR", message: "Invalid advertisement repricing settings" },
-    });
-    return;
-  }
-  try {
-    const settings = await saveP2PAdRepricingSettings(
-      req.authUser!.username,
-      { ...parsedBody.data, adId: parsedId.data },
-      req.requestId,
-    );
-    res.json({ settings });
-  } catch (error) {
-    if (error instanceof P2PLiveError) {
-      res.status(error.statusCode).json({ error: { code: "AD_REPRICING_NOT_SAVED", message: error.message } });
-      return;
-    }
-    logger.error({
-      requestId: req.requestId,
-      errorName: error instanceof Error ? error.name : "UnknownError",
-    }, "Advertisement repricing settings save failed");
-    res.status(503).json({
-      error: { code: "AD_REPRICING_NOT_SAVED", message: "Advertisement repricing settings could not be saved" },
-    });
-  }
-});
-
 app.post(
   "/api/p2p/proposals/:proposalId/apply",
   requireAuth,
@@ -450,35 +404,6 @@ app.post(
   },
 );
 
-app.post(
-  "/api/p2p/live/reset-daily-limit",
-  requireAuth,
-  requireRole("admin"),
-  async (req, res) => {
-    try {
-      const result = await resetP2PDailyUpdateLimit(req.requestId, req.authUser!.username);
-      logger.info({
-        requestId: req.requestId,
-        deletedCount: result.deletedCount,
-        actor: req.authUser!.username,
-      }, "P2P daily update limit reset requested");
-      res.json({
-        success: true,
-        message: `Deleted ${result.deletedCount} update records. Daily limit counter has been reset.`,
-        deletedCount: result.deletedCount,
-      });
-    } catch (error) {
-      logger.error({
-        requestId: req.requestId,
-        errorName: error instanceof Error ? error.name : "UnknownError",
-      }, "P2P daily limit reset failed");
-      res.status(503).json({
-        error: { code: "RESET_FAILED", message: "Failed to reset daily update limit" },
-      });
-    }
-  },
-);
-
 app.get("/api/p2p/ads", requireAuth, requireRole("admin"), async (_req, res) => {
   if (!config.bybitApiKey || !config.bybitApiSecret) {
     res.json({ available: false, ads: [] });
@@ -486,8 +411,6 @@ app.get("/api/p2p/ads", requireAuth, requireRole("admin"), async (_req, res) => 
   }
   try {
     const ads = await fetchP2POwnAds();
-    const repricingSettings = await listP2PAdRepricingSettings();
-    const settingsByAdId = new Map(repricingSettings.map((settings) => [settings.adId, settings]));
     res.json({
       available: true,
       ads: ads.map((ad) => ({
@@ -500,7 +423,6 @@ app.get("/api/p2p/ads", requireAuth, requireRole("admin"), async (_req, res) => 
         priceType: ad.priceType ?? "",
         minAmount: ad.minAmount ?? "",
         maxAmount: ad.maxAmount ?? "",
-        repricing: settingsByAdId.get(ad.id) ?? null,
       })),
     });
   } catch (error) {

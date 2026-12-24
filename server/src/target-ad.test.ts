@@ -7,9 +7,6 @@ const { mp, mc } = vi.hoisted(() => {
 vi.mock("./db.js", () => ({
   pool: { query: mp, connect: vi.fn(async () => ({ query: mc, release: vi.fn() })) },
 }));
-vi.mock("./config.js", () => ({
-  config: { bybitApiKey: "k", bybitApiSecret: "s", p2pDefaultMinimumMarginPercent: "0" },
-}));
 vi.mock("./p2p.js", () => ({
   fetchP2PAdDetails: vi.fn(),
   fetchOwnAds: vi.fn(),
@@ -65,9 +62,10 @@ describe("Target Ad management",()=>{
         typeof query === "string" && query.includes("p2p_ad_repricing_configs"));
       expect(seedCall).toBeDefined();
       const [query, params] = seedCall as [string, unknown[]];
-      expect(query).toContain("ON CONFLICT (ad_id) DO NOTHING");
-      // Exact price matching: competitive offset must default to 0.
-      expect(params).toEqual(["123456","USDT","NGN",1,"1650000","0","admin"]);
+      expect(query).toContain("ON CONFLICT (ad_id) DO UPDATE SET");
+      expect(query).toContain("reference_price = NULL");
+      expect(query).toContain("minimum_margin_percent = NULL");
+      expect(params).toEqual(["123456","USDT","NGN",1,"admin"]);
     });
   });
   describe("disableTargetAd",()=>{

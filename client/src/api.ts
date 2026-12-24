@@ -71,13 +71,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ enabled, scanIntervalMs }),
     }),
-  saveAdRepricingSettings: (
-    adId: string,
-    settings: Omit<P2PAdRepricingSettings, "pricingParametersUpdatedAt" | "pauseReason">,
-  ) => request<{ settings: P2PAdRepricingSettings }>(`/p2p/ads/${adId}/repricing`, {
-    method: "POST",
-    body: JSON.stringify(settings),
-  }),
   p2pAutomationMetrics: () => request<P2PAutomationMetrics>("/p2p/automation/metrics"),
   p2pScannerStatus: () => request<P2PScannerStatusResponse>("/p2p/scanner/status"),
   applyP2PProposal: (proposalId: string) =>
@@ -127,23 +120,6 @@ export type P2PLiveStatus = {
   maxPriceNgn: string | null;
   maxChangeNgn: string;
   limitsConfigured: boolean;
-};
-
-export type P2PAdRepricingSettings = {
-  adId: string;
-  tokenId: "BTC" | "USDT";
-  currencyId: "NGN";
-  side: "0" | "1";
-  enabled: boolean;
-  referencePrice: string | null;
-  minimumMarginPercent: string | null;
-  competitiveOffsetNgn: string;
-  minimumDifferenceNgn: string;
-  minimumCompetitorLiquidityNgn: string;
-  minRecentOrderNum: number;
-  minRecentExecuteRate: string;
-  pricingParametersUpdatedAt: string | null;
-  pauseReason: string | null;
 };
 
 export type P2PAutomationMetrics = {
@@ -257,7 +233,6 @@ export type OwnP2PAd = {
   priceType: string;
   minAmount: string;
   maxAmount: string;
-  repricing: P2PAdRepricingSettings | null;
 };
 
 export type TargetAdState = {
