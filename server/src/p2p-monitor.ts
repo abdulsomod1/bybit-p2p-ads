@@ -4,12 +4,9 @@ import { pool } from "./db.js";
 import { config, MIN_P2P_SCAN_INTERVAL_MS } from "./config.js";
 import {
   scanP2PMarket,
-  type P2PAdRepricingConfig,
   type P2PPriceProposal,
 } from "./p2p.js";
-import { getActiveTargetAd, getActiveTargetAdId, type ActiveTargetAd } from "./target-ad.js";
 import { releaseScanLock, serverInstanceId, tryAcquireScanLock, type DistributedLock } from "./redis.js";
-import type { P2PMarketScope } from "./p2p.js";
 
 export type StoredP2PProposal = P2PPriceProposal & {
   id: string;
@@ -78,8 +75,6 @@ export type P2PScannerStatus = {
   totalScansCompleted: number;
   totalScansFailed: number;
   totalProposalsRecorded: number;
-  /** Target advertisement loaded by the most recent scan cycle. */
-  lastTargetAdId: string | null;
   nextScanScheduledAt: string | null;
 };
 
@@ -98,7 +93,6 @@ const scannerStatus: P2PScannerStatus = {
   totalScansCompleted: 0,
   totalScansFailed: 0,
   totalProposalsRecorded: 0,
-  lastTargetAdId: null,
   nextScanScheduledAt: null,
 };
 
@@ -173,12 +167,11 @@ async function persistProposals(
         id, started_at, completed_at, proposal_count, large_change_count,
         duration_ms, api_call_count, average_api_latency_ms
         , rate_limit_warnings
-      ) VALUES ($1, $2, NOW(), $3, $4, $5, $6, $7, $8)`,
+      ) VALUES ($1, $2, NOW(), $3, 0, $4, $5, $6, $7)`,
       [
         scanId,
         startedAt,
         proposals.length,
-        proposals.filter((proposal) => proposal.largeChange).length,
         durationMs,
         apiCallCount,
         averageApiLatencyMs,
@@ -198,7 +191,7 @@ async function persistProposals(
           estimated_profit_per_usdt, projected_margin_percent, minimum_profitable_price,
           minimum_difference_ngn, created_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE, $13, $14, $15, $16, $17, $18
         )
         ON CONFLICT (idempotency_key) DO NOTHING
         RETURNING id, created_at, execution_status, execution_message`,
@@ -215,7 +208,6 @@ async function persistProposals(
           proposal.competitorAuthTags,
           proposal.proposedPrice,
           proposal.priceDeltaNgn,
-          proposal.largeChange,
           proposal.matchingPaymentTypes,
           proposal.estimatedProfitPerToken,
           proposal.projectedMarginPercent,
@@ -247,7 +239,6 @@ async function persistProposals(
 async function runAutomaticProposalUpdates(
   scanId: string,
   stored: StoredP2PProposal[],
-  repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
 ): Promise<void> {
   const proposalHandler = automaticProposalHandler;
   const control = await pool.query(
@@ -265,6 +256,13 @@ async function runAutomaticProposalUpdates(
     || !controlRow.auto_repricing_enabled
     || automaticPauseReason
     || !proposalHandler) return;
+
+  const managedAdsResult = await pool.query(
+    `SELECT bybit_ad_id
+     FROM public.target_advertisements
+     WHERE is_active = TRUE AND verification_status = 'verified'`,
+  );
+  const managedAdIds = new Set(managedAdsResult.rows.map((row) => row.bybit_ad_id as string));
 
   let nextProposalIndex = 0;
   let stopDispatch = false;
@@ -287,40 +285,19 @@ async function runAutomaticProposalUpdates(
   };
 
   const worker = async () => {
-    // CRITICAL: Get the target ad ID once at worker start.
-    // This ensures automatic updates only process the verified target advertisement.
-    const activeTargetAdId = await getActiveTargetAdId();
-
     while (!stopDispatch) {
       const proposal = stored[nextProposalIndex++];
       if (!proposal) return;
 
-      // CRITICAL SAFETY FILTER: Skip all ads that are not the configured target.
-      // This is the primary enforcement of the Target Advertisement ID feature.
-      // - If no target is configured, all ads are blocked for safety.
-      // - If the ad is not the target, it is skipped regardless of its own repricing config.
-      if (!activeTargetAdId) {
-        await updateProposalStatus(proposal, "skipped", "No target advertisement configured. All ad updates blocked for safety.");
-        continue;
-      }
-      if (proposal.ownAdId !== activeTargetAdId) {
+      if (!managedAdIds.has(proposal.ownAdId)) {
         await updateProposalStatus(
           proposal,
           "skipped",
-          `Advertisement ${proposal.ownAdId} is not the configured target ad (${activeTargetAdId}). Only the verified target advertisement can be updated.`,
+          "Advertisement ID is not on the managed-ad list; add and verify it to enable repricing.",
         );
         continue;
       }
 
-      const repricingConfig = repricingConfigs.get(proposal.ownAdId);
-      if (!repricingConfig) {
-        await updateProposalStatus(proposal, "skipped", "Target advertisement configuration is missing.");
-        continue;
-      }
-      if (repricingConfig.pauseReason) {
-        await updateProposalStatus(proposal, "paused", repricingConfig.pauseReason);
-        continue;
-      }
       if (automaticAdsInFlight.has(proposal.ownAdId)) {
         await updateProposalStatus(
           proposal,
@@ -366,21 +343,6 @@ async function runAutomaticProposalUpdates(
   );
 }
 
-function resolveMarketScope(
-  targetAd: ActiveTargetAd | null,
-  repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
-): P2PMarketScope | undefined {
-  if (!targetAd?.asset) return undefined;
-  if (targetAd.asset !== "BTC" && targetAd.asset !== "USDT") return undefined;
-  const adRepricingConfig = repricingConfigs.get(targetAd.bybitAdId);
-  return {
-    tokenId: targetAd.asset,
-    ...(adRepricingConfig?.side === "0" || adRepricingConfig?.side === "1"
-      ? { side: adRepricingConfig.side }
-      : {}),
-  };
-}
-
 /** Logs when a new market leader appears or the leader's price moves. */
 function trackMarketLeaders(
   proposals: readonly StoredP2PProposal[],
@@ -418,54 +380,16 @@ export function scanAndStoreP2PProposals(
   const startedAt = new Date();
   scannerStatus.lastScanStartedAt = startedAt.toISOString();
   logger.info({ scanId }, "P2P market scan started");
-  activeScan = Promise.all([
-    pool.query(
-      `SELECT ad_id, token_id, currency_id, side, enabled, pause_reason
-       FROM public.p2p_ad_repricing_configs`,
-    ),
-    getActiveTargetAd().catch((error: unknown) => {
-      logger.warn({
-        scanId,
-        errorName: error instanceof Error ? error.name : "UnknownError",
-      }, "Could not load the configured target advertisement for this scan");
-      return null;
-    }),
-  ]).then(async ([configResult, targetAd]) => {
-    scannerStatus.lastTargetAdId = targetAd?.bybitAdId ?? null;
-    if (targetAd) {
-      logger.info({ scanId, targetAdId: targetAd.bybitAdId }, "Target advertisement loaded by scanning worker");
-    } else {
-      logger.warn({ scanId }, "No active verified target advertisement is configured; ad updates are blocked");
-    }
-    const repricingConfigs = new Map<string, P2PAdRepricingConfig>(
-      configResult.rows.map((row) => [row.ad_id as string, {
-        adId: row.ad_id as string,
-        tokenId: row.token_id as "BTC" | "USDT",
-        currencyId: row.currency_id as "NGN",
-        side: row.side === 0 ? "0" : "1",
-        enabled: row.enabled as boolean,
-        pauseReason: row.pause_reason === "Reference price or minimum margin is missing, invalid, or stale"
-          ? null
-          : row.pause_reason as string | null,
-      }]),
-    );
-    const marketScope = config.p2pScanTargetMarketOnly
-      ? resolveMarketScope(targetAd, repricingConfigs)
-      : undefined;
-    const scanResult = await scanP2PMarket(
-      config.p2pLargeChangeThresholdNgn,
-      repricingConfigs,
-      marketScope,
-    );
+  activeScan = scanP2PMarket()
+    .then((scanResult) => {
     return {
       proposals: scanResult.proposals,
       metrics: scanResult.metrics,
       marketAdCounts: scanResult.marketAdCounts ?? {},
       ownAdsFetched: scanResult.ownAdsFetched ?? 0,
-      repricingConfigs,
     };
   })
-    .then(async ({ proposals, metrics, marketAdCounts, ownAdsFetched, repricingConfigs }) => {
+    .then(async ({ proposals, metrics, marketAdCounts, ownAdsFetched }) => {
       const durationMs = Date.now() - startedAt.getTime();
       const stored = await persistProposals(
         scanId,
@@ -480,13 +404,11 @@ export function scanAndStoreP2PProposals(
         scanId,
         durationMs,
         proposalCount: stored.length,
-        largeChangeCount: stored.filter((proposal) => proposal.largeChange).length,
         ownAdsFetched,
         marketAdCounts,
         apiCallCount: metrics.requestCount,
         averageApiLatencyMs: metrics.averageLatencyMs,
         rateLimitWarnings: metrics.rateLimitWarnings,
-        targetAdId: scannerStatus.lastTargetAdId,
       }, "P2P market scan cycle completed");
       for (const proposal of stored) {
         logger.info({
@@ -499,21 +421,10 @@ export function scanAndStoreP2PProposals(
           proposedPrice: proposal.proposedPrice,
           priceDeltaNgn: proposal.priceDeltaNgn,
         }, "P2P comparison result recorded");
-        if (proposal.largeChange) {
-          logger.warn({
-            scanId,
-            tokenId: proposal.tokenId,
-            side: proposal.side,
-            ownAdId: proposal.ownAdId,
-            currentPrice: proposal.currentPrice,
-            proposedPrice: proposal.proposedPrice,
-            priceDeltaNgn: proposal.priceDeltaNgn,
-          }, "Large P2P price change calculated");
-        }
       }
       recordScanCompletion(stored.length, durationMs);
       trackMarketLeaders(stored);
-      const automaticRun = runAutomaticProposalUpdates(scanId, stored, repricingConfigs);
+      const automaticRun = runAutomaticProposalUpdates(scanId, stored);
       if (waitForAutomaticUpdates) {
         await automaticRun;
       } else {
@@ -578,7 +489,6 @@ function mapStoredProposal(row: P2PProposalRow): StoredP2PProposal {
     competitorAuthTags: row.competitor_auth_tags,
     proposedPrice: row.proposed_price,
     priceDeltaNgn: row.price_delta_ngn,
-    largeChange: row.large_change,
     matchingPaymentTypes: row.matching_payment_types,
     estimatedProfitPerToken: row.estimated_profit_per_token,
     projectedMarginPercent: row.projected_margin_percent,
@@ -626,7 +536,6 @@ export function startP2PScanner(): () => void {
   scannerStatus.startedAt = new Date().toISOString();
   logger.info({
     configuredIntervalMs: config.p2pScanIntervalMs,
-    largeChangeThresholdNgn: config.p2pLargeChangeThresholdNgn,
   }, "P2P dry-run scanner started");
 
   let stopped = false;

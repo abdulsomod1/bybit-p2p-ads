@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { clientQueryMock, poolQueryMock, scanP2PMarketMock, getActiveTargetAdIdMock } = vi.hoisted(() => ({
+const { clientQueryMock, poolQueryMock, scanP2PMarketMock } = vi.hoisted(() => ({
   clientQueryMock: vi.fn(),
   poolQueryMock: vi.fn(),
   scanP2PMarketMock: vi.fn(),
-  getActiveTargetAdIdMock: vi.fn(),
 }));
 
 vi.mock("./db.js", () => ({
@@ -21,11 +20,9 @@ vi.mock("./config.js", () => ({
   config: {
     p2pAutoScanEnabled: true,
     p2pScanIntervalMs: 500,
-    p2pLargeChangeThresholdNgn: 600,
     bybitApiKey: "test-key",
     bybitApiSecret: "test-secret",
     p2pScanFailuresBeforePause: 3,
-    p2pScanTargetMarketOnly: false,
   },
   MIN_P2P_SCAN_INTERVAL_MS: 500,
 }));
@@ -36,15 +33,6 @@ vi.mock("./p2p.js", () => ({
     return BigInt(whole) * 10n ** 10n + BigInt(fraction.padEnd(10, "0"));
   },
   scanP2PMarket: scanP2PMarketMock,
-}));
-
-vi.mock("./target-ad.js", () => ({
-  getActiveTargetAd: vi.fn(async () => ({
-    bybitAdId: "123",
-    asset: "BTC",
-    fiatCurrency: "NGN",
-  })),
-  getActiveTargetAdId: getActiveTargetAdIdMock,
 }));
 
 import { config } from "./config.js";
@@ -67,7 +55,6 @@ const proposal = {
   competitorAuthTags: ["VA"],
   proposedPrice: "99",
   priceDeltaNgn: "1",
-  largeChange: false,
   matchingPaymentTypes: ["14"],
   estimatedProfitPerToken: "10",
   projectedMarginPercent: "10",
@@ -77,17 +64,8 @@ const proposal = {
 
 function configureDatabase(emergencyStopped: boolean): void {
   poolQueryMock.mockImplementation(async (query: string) => {
-    if (query.includes("FROM public.p2p_ad_repricing_configs")) {
-      return {
-        rows: [{
-          ad_id: proposal.ownAdId,
-          token_id: proposal.tokenId,
-          currency_id: proposal.currencyId,
-          side: 1,
-          enabled: true,
-          pause_reason: null,
-        }],
-      };
+    if (query.includes("FROM public.target_advertisements")) {
+      return { rows: [{ bybit_ad_id: proposal.ownAdId }] };
     }
     if (query.includes("FROM public.p2p_live_control")) {
       return {
@@ -123,21 +101,16 @@ function configureDatabase(emergencyStopped: boolean): void {
       rateLimitWarnings: 0,
     },
   });
-  // Return the own ad ID used in test proposals so the automatic worker accepts it
-  getActiveTargetAdIdMock.mockResolvedValue("123");
 }
 
 describe("automatic P2P proposal execution", () => {
   beforeEach(() => {
-    // Set mock return value BEFORE reset so the mock configuration persists
-    getActiveTargetAdIdMock.mockResolvedValue("123");
     poolQueryMock.mockReset();
     clientQueryMock.mockReset();
     scanP2PMarketMock.mockReset();
-    // Don't reset getActiveTargetAdIdMock here as we set it above
   });
 
-  it("applies eligible proposals through the automatic handler without manual approval", async () => {
+  it("applies an eligible proposal when its ad ID is explicitly allowlisted", async () => {
     configureDatabase(false);
     const automaticHandler = vi.fn(async () => ({
       status: "updated" as const,
@@ -149,6 +122,34 @@ describe("automatic P2P proposal execution", () => {
 
     expect(automaticHandler).toHaveBeenCalledWith("proposal-id");
     expect(result.executionStatus).toBe("updated");
+  });
+
+  it("skips proposals for ad IDs that are not allowlisted", async () => {
+    configureDatabase(false);
+    poolQueryMock.mockImplementation(async (query: string) => {
+      if (query.includes("FROM public.target_advertisements")) return { rows: [] };
+      if (query.includes("FROM public.p2p_live_control")) {
+        return {
+          rows: [{
+            live_enabled: true,
+            emergency_stopped: false,
+            auto_repricing_enabled: true,
+          }],
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    const automaticHandler = vi.fn(async () => ({
+      status: "updated" as const,
+      message: "Bybit accepted and verified the new advertisement price.",
+    }));
+    configureAutomaticProposalHandler(automaticHandler);
+
+    const [result] = await scanAndStoreP2PProposals();
+
+    expect(automaticHandler).not.toHaveBeenCalled();
+    expect(result.executionStatus).toBe("skipped");
+    expect(result.executionMessage).toContain("not on the managed-ad list");
   });
 
   it("does not dispatch updates while emergency STOP is active", async () => {
@@ -215,13 +216,7 @@ describe("automatic P2P proposal execution", () => {
 
   it("schedules another scan after a temporary scan failure", async () => {
     vi.useFakeTimers();
-    let configurationReads = 0;
     poolQueryMock.mockImplementation(async (query: string) => {
-      if (query.includes("FROM public.p2p_ad_repricing_configs")) {
-        configurationReads += 1;
-        if (configurationReads === 1) throw new Error("temporary database error");
-        return { rows: [] };
-      }
       if (query.includes("SELECT scan_interval_ms")) {
         return { rows: [{ scan_interval_ms: 500 }] };
       }
@@ -233,7 +228,7 @@ describe("automatic P2P proposal execution", () => {
       return { rows: [], rowCount: 1 };
     });
     clientQueryMock.mockResolvedValue({ rows: [], rowCount: 1 });
-    scanP2PMarketMock.mockResolvedValue({
+    scanP2PMarketMock.mockRejectedValueOnce(new Error("temporary scan error")).mockResolvedValue({
       proposals: [],
       metrics: { requestCount: 0, totalLatencyMs: 0, averageLatencyMs: 0, rateLimitWarnings: 0 },
     });
@@ -241,11 +236,11 @@ describe("automatic P2P proposal execution", () => {
     const stop = startP2PScanner();
     try {
       for (let index = 0; index < 20; index += 1) await Promise.resolve();
-      expect(configurationReads).toBe(1);
+      expect(scanP2PMarketMock).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(500);
       for (let index = 0; index < 20; index += 1) await Promise.resolve();
-      expect(configurationReads).toBe(2);
+      expect(scanP2PMarketMock).toHaveBeenCalledTimes(2);
     } finally {
       stop();
       clearAutomaticRepricingPause();
@@ -256,13 +251,12 @@ describe("automatic P2P proposal execution", () => {
 
 describe("P2P scanner status tracking", () => {
   beforeEach(() => {
-    getActiveTargetAdIdMock.mockResolvedValue("123");
     poolQueryMock.mockReset();
     clientQueryMock.mockReset();
     scanP2PMarketMock.mockReset();
   });
 
-  it("updates completion status and target-ad tracking after a successful scan", async () => {
+  it("updates completion status after a successful scan without target-ad configuration", async () => {
     configureDatabase(false);
     const before = getP2PScannerStatus();
     configureAutomaticProposalHandler(vi.fn(async () => ({
@@ -272,6 +266,7 @@ describe("P2P scanner status tracking", () => {
 
     await scanAndStoreP2PProposals();
 
+    expect(scanP2PMarketMock).toHaveBeenCalledWith();
     const status = getP2PScannerStatus();
     expect(status.totalScansCompleted).toBe(before.totalScansCompleted + 1);
     expect(status.lastScanStartedAt).not.toBeNull();
@@ -281,14 +276,11 @@ describe("P2P scanner status tracking", () => {
     expect(status.totalProposalsRecorded).toBe(before.totalProposalsRecorded + 1);
     expect(status.consecutiveFailures).toBe(0);
     expect(status.lastScanError).toBeNull();
-    expect(status.lastTargetAdId).toBe("123");
     expect(status.lastScanFailedAt).toBe(before.lastScanFailedAt);
   });
 
   it("records scan failures with the error message and a consecutive-failure counter", async () => {
-    poolQueryMock.mockImplementation(async () => {
-      throw new Error("database unavailable");
-    });
+    scanP2PMarketMock.mockRejectedValue(new Error("database unavailable"));
 
     await expect(scanAndStoreP2PProposals()).rejects.toThrow("database unavailable");
 
@@ -358,7 +350,6 @@ describe("P2P scanner status tracking", () => {
 
 describe("P2P scanner resilience after transient failures", () => {
   beforeEach(() => {
-    getActiveTargetAdIdMock.mockResolvedValue("123");
     poolQueryMock.mockReset();
     clientQueryMock.mockReset();
     scanP2PMarketMock.mockReset();
@@ -368,9 +359,6 @@ describe("P2P scanner resilience after transient failures", () => {
     vi.useFakeTimers();
     let pauseUpdates = 0;
     poolQueryMock.mockImplementation(async (query: string) => {
-      if (query.includes("FROM public.p2p_ad_repricing_configs")) {
-        throw new Error("temporary database error");
-      }
       if (query.includes("auto_repricing_enabled = FALSE")) {
         pauseUpdates += 1;
       }
@@ -380,7 +368,10 @@ describe("P2P scanner resilience after transient failures", () => {
       return { rows: [], rowCount: 1 };
     });
     clientQueryMock.mockResolvedValue({ rows: [], rowCount: 1 });
-    scanP2PMarketMock.mockResolvedValue({
+    scanP2PMarketMock.mockRejectedValueOnce(new Error("temporary scan error"))
+      .mockRejectedValueOnce(new Error("temporary scan error"))
+      .mockRejectedValueOnce(new Error("temporary scan error"))
+      .mockResolvedValue({
       proposals: [],
       metrics: { requestCount: 0, totalLatencyMs: 0, averageLatencyMs: 0, rateLimitWarnings: 0 },
     });

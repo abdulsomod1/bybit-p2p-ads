@@ -9,8 +9,6 @@ import { z } from "zod";
 import bcrypt from "bcryptjs";
 import {
   config,
-  MAX_P2P_SCAN_INTERVAL_MS,
-  MIN_P2P_SCAN_INTERVAL_MS,
   validateProductionConfig,
 } from "./config.js";
 import { logger } from "./logger.js";
@@ -39,9 +37,10 @@ import {
   stopP2PLiveMode,
 } from "./p2p-live.js";
 import {
-  disableTargetAd,
-  getTargetAdState,
+  getManagedP2PAds,
   mapTargetAdVerificationFailure,
+  removeManagedP2PAd,
+  TargetAdError,
   verifyAndSetTargetAd,
 } from "./target-ad.js";
 import {
@@ -79,20 +78,6 @@ app.use((req, res, next) => {
   });
   next();
 });
-
-function redactSensitiveValues(message: string): string {
-  let safeMessage = message.replace(/[\r\n\t]+/g, " ").trim().slice(0, 500);
-  for (const secret of [
-    config.bybitApiKey,
-    config.bybitApiSecret,
-    config.databaseUrl,
-    config.jwtSecret,
-    config.adminPassword,
-  ]) {
-    if (secret) safeMessage = safeMessage.split(secret).join("[REDACTED]");
-  }
-  return safeMessage;
-}
 
 // Rate-limit responses must use the same { error: { code, message } } shape as
 // every other endpoint, otherwise the client shows a generic "Request failed".
@@ -214,7 +199,6 @@ app.get("/api/config/status", requireAuth, (_req, res) => {
     p2pAutoScanEnabled: config.p2pAutoScanEnabled
       && Boolean(config.databaseUrl && config.bybitApiKey && config.bybitApiSecret),
     p2pScanIntervalMs: config.p2pScanIntervalMs,
-    p2pLargeChangeThresholdNgn: config.p2pLargeChangeThresholdNgn,
   });
 });
 
@@ -266,11 +250,10 @@ app.post("/api/p2p/live/stop", requireAuth, requireRole("admin"), async (req, re
 app.post("/api/p2p/live/automatic", requireAuth, requireRole("admin"), async (req, res) => {
   const parsed = z.object({
     enabled: z.boolean(),
-    scanIntervalMs: z.number().int().min(MIN_P2P_SCAN_INTERVAL_MS).max(MAX_P2P_SCAN_INTERVAL_MS),
   }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
-      error: { code: "VALIDATION_ERROR", message: "Invalid automatic repricing settings" },
+      error: { code: "VALIDATION_ERROR", message: "Invalid automatic repricing setting" },
     });
     return;
   }
@@ -278,7 +261,6 @@ app.post("/api/p2p/live/automatic", requireAuth, requireRole("admin"), async (re
     const status = await setP2PAutomaticRepricing(
       req.authUser!.username,
       parsed.data.enabled,
-      parsed.data.scanIntervalMs,
       req.requestId,
     );
     if (parsed.data.enabled) clearAutomaticRepricingPause();
@@ -314,14 +296,12 @@ app.get("/api/p2p/automation/metrics", requireAuth, requireRole("admin"), async 
 app.get("/api/p2p/scanner/status", requireAuth, requireRole("admin"), async (_req, res) => {
   try {
     const scanner = getP2PScannerStatus();
-    const [liveStatus, metrics, targetAd, recentProposals] = await Promise.all([
+    const [liveStatus, metrics, recentProposals] = await Promise.all([
       getP2PLiveStatus(),
       getP2PAutomationMetrics(),
-      getTargetAdState().catch(() => null),
       getRecentP2PProposals().catch(() => []),
     ]);
-    const targetAdId = targetAd?.configuredTargetAdId ?? null;
-    const targetProposal = recentProposals.find((proposal) => proposal.ownAdId === targetAdId) ?? null;
+    const latestProposal = recentProposals[0] ?? null;
     res.json({
       scanner,
       mode: liveStatus.mode,
@@ -330,25 +310,16 @@ app.get("/api/p2p/scanner/status", requireAuth, requireRole("admin"), async (_re
       configuredScanIntervalMs: liveStatus.scanIntervalMs,
       lastPersistedScanCompletedAt: metrics.latestScan.completedAt,
       effectiveScanIntervalMs: metrics.latestScan.effectiveIntervalMs,
-      targetAdvertisement: targetAd?.targetAd
+      marketLeader: latestProposal
         ? {
-          bybitAdId: targetAd.targetAd.bybitAdId,
-          currentPrice: targetAd.targetAd.currentPrice,
-          lastSuccessfulUpdateAt: targetAd.targetAd.lastSuccessfulUpdateAt,
-          verificationStatus: targetAd.targetAd.verificationStatus,
-          isActive: targetAd.targetAd.isActive,
-        }
-        : null,
-      marketLeader: targetProposal
-        ? {
-          competitorAdId: targetProposal.competitorAdId,
-          competitorNickname: targetProposal.competitorNickname,
+          competitorAdId: latestProposal.competitorAdId,
+          competitorNickname: latestProposal.competitorNickname,
           // With exact price matching (offset 0) the leader price equals the proposal target.
-          competitorPrice: targetProposal.proposedPrice,
-          observedAt: targetProposal.createdAt,
+          competitorPrice: latestProposal.proposedPrice,
+          observedAt: latestProposal.createdAt,
         }
         : null,
-      proposedNewPrice: targetProposal?.proposedPrice ?? null,
+      proposedNewPrice: latestProposal?.proposedPrice ?? null,
       updates: {
         totalUpdated: metrics.updates.totalUpdated,
         totalFailed: metrics.updates.totalFailed,
@@ -466,7 +437,6 @@ app.post("/api/p2p/scan", requireAuth, requireRole("admin"), p2pScanLimiter, asy
       mode: liveStatus.mode,
       automaticRepricingEnabled: liveStatus.automaticRepricingEnabled,
       scannedAt: new Date().toISOString(),
-      largeChangeThresholdNgn: config.p2pLargeChangeThresholdNgn,
       proposals,
     });
   } catch (error) {
@@ -509,65 +479,81 @@ app.get("/api/p2p/proposals", requireAuth, requireRole("admin"), async (_req, re
   }
 });
 
-app.get("/api/p2p/target-ad/status", requireAuth, requireRole("admin"), async (_req, res) => {
+app.get("/api/p2p/managed-ads", requireAuth, requireRole("admin"), async (_req, res) => {
   try {
-    const state = await getTargetAdState();
-    res.json(state);
+    res.json({ ads: await getManagedP2PAds() });
   } catch (error) {
-    logger.error({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Target ad status lookup failed");
-    res.status(503).json({ error: { code: "TARGET_AD_STATUS_UNAVAILABLE", message: "Target ad status is unavailable" } });
+    logger.error({
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    }, "Managed P2P ad list lookup failed");
+    res.status(503).json({
+      error: { code: "MANAGED_ADS_UNAVAILABLE", message: "Managed advertisements are unavailable" },
+    });
   }
 });
 
-app.post("/api/p2p/target-ad/verify", requireAuth, requireRole("admin"), async (req, res) => {
+app.post("/api/p2p/managed-ads", requireAuth, requireRole("admin"), async (req, res) => {
   const parsed = z.object({
     bybitAdId: z.string().regex(/^\d{1,32}$/),
   }).safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Invalid Advertisement ID format" } });
+    res.status(400).json({
+      error: { code: "VALIDATION_ERROR", message: "Advertisement ID must contain 1-32 digits" },
+    });
     return;
   }
   try {
-    const targetAd = await verifyAndSetTargetAd(
+    const ad = await verifyAndSetTargetAd(
       req.authUser!.username,
       parsed.data.bybitAdId,
       req.requestId,
     );
-    res.json({ targetAd });
+    res.status(201).json({ ad });
   } catch (error) {
     const failure = mapTargetAdVerificationFailure(error);
     const bybitError = error instanceof BybitRequestError ? error : undefined;
     logger.error({
       requestId: req.requestId,
       errorName: error instanceof Error ? error.name : "UnknownError",
-      errorMessage: error instanceof Error ? redactSensitiveValues(error.message) : undefined,
       category: bybitError?.options.category,
       endpoint: bybitError?.options.endpoint,
       retCode: bybitError?.options.retCode,
       httpStatus: bybitError?.options.httpStatus,
-      latencyMs: bybitError?.options.latencyMs,
-    }, "Target ad verification failed");
+    }, "Managed P2P ad verification failed");
     res.status(failure.statusCode).json({
-      error: {
-        code: failure.code,
-        ...(failure.category ? { category: failure.category } : {}),
-        message: failure.message,
-      },
+      error: { code: failure.code, message: failure.message },
     });
   }
 });
 
-app.post("/api/p2p/target-ad/disable", requireAuth, requireRole("admin"), async (req, res) => {
+app.delete("/api/p2p/managed-ads/:bybitAdId", requireAuth, requireRole("admin"), async (req, res) => {
+  const bybitAdId = req.params.bybitAdId;
+  if (typeof bybitAdId !== "string") {
+    res.status(400).json({
+      error: { code: "MANAGED_AD_REMOVE_FAILED", message: "Advertisement ID must be a single value" },
+    });
+    return;
+  }
   try {
-    const state = await disableTargetAd(req.authUser!.username, req.requestId);
-    res.json(state);
+    await removeManagedP2PAd(
+      req.authUser!.username,
+      bybitAdId,
+      req.requestId,
+    );
+    res.json({ ads: await getManagedP2PAds() });
   } catch (error) {
+    if (error instanceof TargetAdError) {
+      res.status(error.statusCode).json({
+        error: { code: "MANAGED_AD_REMOVE_FAILED", message: error.message },
+      });
+      return;
+    }
     logger.error({
       requestId: req.requestId,
       errorName: error instanceof Error ? error.name : "UnknownError",
-    }, "Target ad disable failed");
+    }, "Managed P2P ad removal failed");
     res.status(503).json({
-      error: { code: "TARGET_AD_DISABLE_FAILED", message: "Target ad could not be disabled" },
+      error: { code: "MANAGED_AD_REMOVE_FAILED", message: "Managed advertisement could not be removed" },
     });
   }
 });

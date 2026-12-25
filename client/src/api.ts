@@ -61,15 +61,14 @@ export const api = {
     bybitTestnet: boolean;
     p2pAutoScanEnabled: boolean;
     p2pScanIntervalMs: number;
-    p2pLargeChangeThresholdNgn: number;
   }>("/config/status"),
   p2pLiveStatus: () => request<P2PLiveStatus>("/p2p/live/status"),
   enableP2PLive: () => request<P2PLiveStatus>("/p2p/live/enable", { method: "POST" }),
   stopP2PLive: () => request<P2PLiveStatus>("/p2p/live/stop", { method: "POST" }),
-  setAutomaticRepricing: (enabled: boolean, scanIntervalMs: number) =>
+  setAutomaticRepricing: (enabled: boolean) =>
     request<P2PLiveStatus>("/p2p/live/automatic", {
       method: "POST",
-      body: JSON.stringify({ enabled, scanIntervalMs }),
+      body: JSON.stringify({ enabled }),
     }),
   p2pAutomationMetrics: () => request<P2PAutomationMetrics>("/p2p/automation/metrics"),
   p2pScannerStatus: () => request<P2PScannerStatusResponse>("/p2p/scanner/status"),
@@ -78,13 +77,22 @@ export const api = {
       method: "POST",
     }),
   p2pAds: () => request<{ available: boolean; ads: OwnP2PAd[] }>("/p2p/ads"),
+  managedAds: () => request<{ ads: ManagedP2PAd[] }>("/p2p/managed-ads"),
+  addManagedAd: (bybitAdId: string) =>
+    request<{ ad: ManagedP2PAd }>("/p2p/managed-ads", {
+      method: "POST",
+      body: JSON.stringify({ bybitAdId }),
+    }),
+  removeManagedAd: (bybitAdId: string) =>
+    request<{ ads: ManagedP2PAd[] }>(`/p2p/managed-ads/${encodeURIComponent(bybitAdId)}`, {
+      method: "DELETE",
+    }),
   serverTime: () => request<{ bybit: unknown }>("/bybit/server-time"),
   operations: () => request<{ operations: Operation[] }>("/operations"),
   p2pScan: () => request<{
     mode: "dry_run" | "live";
     automaticRepricingEnabled: boolean;
     scannedAt: string;
-    largeChangeThresholdNgn: number;
     proposals: PriceProposal[];
   }>("/p2p/scan", {
     method: "POST",
@@ -100,14 +108,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ operationType, idempotencyKey }),
     }),
-  // Target Advertisement API
-  getTargetAdStatus: () => request<TargetAdState>("/p2p/target-ad/status"),
-  verifyTargetAd: (bybitAdId: string) =>
-    request<{ targetAd: TargetAdvertisement }>("/p2p/target-ad/verify", {
-      method: "POST",
-      body: JSON.stringify({ bybitAdId }),
-    }),
-  disableTargetAd: () => request<TargetAdState>("/p2p/target-ad/disable", { method: "POST" }),
 };
 
 export type P2PLiveStatus = {
@@ -116,10 +116,6 @@ export type P2PLiveStatus = {
   automaticRepricingEnabled: boolean;
   scanIntervalMs: number;
   permissionsVerifiedAt: string | null;
-  minPriceNgn: string | null;
-  maxPriceNgn: string | null;
-  maxChangeNgn: string;
-  limitsConfigured: boolean;
 };
 
 export type P2PAutomationMetrics = {
@@ -157,7 +153,6 @@ export type P2PScannerStatus = {
   totalScansCompleted: number;
   totalScansFailed: number;
   totalProposalsRecorded: number;
-  lastTargetAdId: string | null;
   nextScanScheduledAt: string | null;
 };
 
@@ -212,7 +207,6 @@ export type PriceProposal = {
   competitorAuthTags: string[];
   proposedPrice: string;
   priceDeltaNgn: string;
-  largeChange: boolean;
   matchingPaymentTypes: string[];
   estimatedProfitPerToken: string;
   projectedMarginPercent: string;
@@ -235,41 +229,16 @@ export type OwnP2PAd = {
   maxAmount: string;
 };
 
-export type TargetAdState = {
-  status:
-    | "not_configured"
-    | "verification_pending"
-    | "verified"
-    | "active"
-    | "disabled"
-    | "advertisement_not_found"
-    | "ownership_verification_failed"
-    | "update_failed";
-  targetAd: TargetAdvertisement | null;
-  configuredTargetAdId: string | null;
-  isAutomaticManagementEnabled: boolean;
-};
-
-export type TargetAdvertisement = {
+export type ManagedP2PAd = {
   id: string;
   bybitAdId: string;
   asset: string | null;
   fiatCurrency: string | null;
   currentPrice: string | null;
   isActive: boolean;
-  verificationStatus: TargetAdVerificationStatus;
+  verificationStatus: string;
   lastVerifiedAt: string | null;
-  lastSuccessfulUpdateAt: string | null;
-  createdAt: string;
-  updatedAt: string;
 };
-
-export type TargetAdVerificationStatus =
-  | "pending"
-  | "verified"
-  | "verification_failed"
-  | "not_found"
-  | "ownership_invalid";
 
 export type Operation = {
   id: string;

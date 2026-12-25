@@ -19,11 +19,18 @@ vi.mock("./config.js", () => ({
   config: {
     p2pScanIntervalMs: 10_000,
     p2pResumeAutomaticRepricing: true,
+    p2pAutoScanEnabled: true,
+    bybitApiKey: "test-key",
+    bybitApiSecret: "test-secret",
   },
 }));
 
+vi.mock("./p2p.js", () => ({
+  verifyP2PLivePermissions: vi.fn(async () => ({ ownAdCount: 1, paymentMethodCount: 1 })),
+}));
+
 import { config } from "./config.js";
-import { resetP2PLiveModeAtStartup } from "./p2p-live.js";
+import { resetP2PLiveModeAtStartup, setP2PAutomaticRepricing } from "./p2p-live.js";
 
 describe("P2P live-mode restart safety", () => {
   beforeEach(() => {
@@ -79,6 +86,27 @@ describe("P2P live-mode restart safety", () => {
     expect(disarmQuery?.[0]).toContain("auto_repricing_enabled = FALSE");
     expect(disarmQuery?.[1]).toEqual([10_000]);
     expect(clientQueryMock).toHaveBeenCalledWith("COMMIT");
+    expect(releaseMock).toHaveBeenCalledOnce();
+  });
+
+  it("clears pause reasons left by removed price guards", async () => {
+    await resetP2PLiveModeAtStartup();
+
+    expect(clientQueryMock.mock.calls.some(([query]) =>
+      typeof query === "string"
+      && query.includes("UPDATE public.p2p_ad_repricing_configs")
+      && query.includes("pause_reason = NULL"))).toBe(true);
+  });
+
+  it("refuses to enable automatic repricing without a verified managed ad", async () => {
+    await expect(setP2PAutomaticRepricing("admin", true)).rejects.toMatchObject({
+      statusCode: 409,
+      message: "Add and verify at least one advertisement ID before enabling Auto",
+    });
+    expect(clientQueryMock.mock.calls.some(([query]) =>
+      typeof query === "string" && query.includes("FROM public.target_advertisements"))).toBe(true);
+    expect(clientQueryMock.mock.calls.some(([query]) =>
+      typeof query === "string" && query.includes("SET auto_repricing_enabled = $1"))).toBe(false);
     expect(releaseMock).toHaveBeenCalledOnce();
   });
 });

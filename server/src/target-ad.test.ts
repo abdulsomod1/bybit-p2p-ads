@@ -20,6 +20,8 @@ import {
   disableTargetAd,
   getActiveTargetAdId,
   isTargetAdUpdatePermitted,
+  getManagedP2PAds,
+  removeManagedP2PAd,
 } from "./target-ad.js";
 import { BybitRequestError } from "./bybit.js";
 const r = (o = {}) => ({ id: "u", bybit_ad_id: "123456", asset: "USDT", fiat_currency: "NGN", current_price: "1500.00", is_active: true, verification_status: "verified", last_verified_at: new Date(), last_successful_update_at: null, created_at: new Date(), updated_at: new Date(), ...o });
@@ -38,8 +40,8 @@ describe("Target Ad management",()=>{
     it("returns active target ad ID",async()=>{mp.mockResolvedValue({rows:[{bybit_ad_id:"123456"}]});expect(await getActiveTargetAdId()).toBe("123456");});
   });
   describe("isTargetAdUpdatePermitted",()=>{
-    it("true when adId matches target",async()=>{mp.mockResolvedValue({rows:[{bybit_ad_id:"123456"}]});expect(await isTargetAdUpdatePermitted("123456")).toBe(true);});
-    it("false when adId differs from target",async()=>{mp.mockResolvedValue({rows:[{bybit_ad_id:"123456"}]});expect(await isTargetAdUpdatePermitted("999999")).toBe(false);});
+    it("true when adId is in the verified allowlist",async()=>{mp.mockResolvedValue({rows:[{permitted:true}]});expect(await isTargetAdUpdatePermitted("123456")).toBe(true);});
+    it("false when adId is not in the verified allowlist",async()=>{mp.mockResolvedValue({rows:[{permitted:false}]});expect(await isTargetAdUpdatePermitted("999999")).toBe(false);});
     it("false when no target configured",async()=>{mp.mockResolvedValue({rows:[]});expect(await isTargetAdUpdatePermitted("123456")).toBe(false);});
   });
   describe("verifyAndSetTargetAd",()=>{
@@ -53,19 +55,30 @@ describe("Target Ad management",()=>{
       const result=await verifyAndSetTargetAd("admin","123456");
       expect(result.bybitAdId).toBe("123456");expect(result.verificationStatus).toBe("verified");expect(result.isActive).toBe(true);
     });
-    it("auto-seeds an exact-match repricing configuration for the verified target",async()=>{
+    it("adds a verified ID without deactivating other allowlisted ads or seeding price settings",async()=>{
       vi.mocked(fetchP2PAdDetails).mockResolvedValue({id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1650000",payments:[],authTag:[],status:10});
       vi.mocked(fetchOwnAds).mockResolvedValue([{id:"123456",tokenId:"USDT",currencyId:"NGN",side:"1",price:"1650000",payments:[],authTag:[],status:10}]);
       mc.mockImplementation(async(q)=>{if(q.includes("SELECT"))return{rows:[]};if(q.includes("INSERT"))return{rows:[r()]};return{rows:[]};});
       await verifyAndSetTargetAd("admin","123456");
-      const seedCall = mc.mock.calls.find(([query]) =>
-        typeof query === "string" && query.includes("p2p_ad_repricing_configs"));
-      expect(seedCall).toBeDefined();
-      const [query, params] = seedCall as [string, unknown[]];
-      expect(query).toContain("ON CONFLICT (ad_id) DO UPDATE SET");
-      expect(query).toContain("reference_price = NULL");
-      expect(query).toContain("minimum_margin_percent = NULL");
-      expect(params).toEqual(["123456","USDT","NGN",1,"admin"]);
+      expect(mc.mock.calls.some(([query]) =>
+        typeof query === "string" && query.includes("UPDATE public.target_advertisements"))).toBe(false);
+      expect(mc.mock.calls.some(([query]) =>
+        typeof query === "string" && query.includes("p2p_ad_repricing_configs"))).toBe(false);
+    });
+  });
+  describe("managed P2P ads",()=>{
+    it("lists only active verified ad IDs",async()=>{
+      mp.mockResolvedValue({rows:[r()]});
+      await expect(getManagedP2PAds()).resolves.toHaveLength(1);
+    });
+    it("removes one selected ad ID",async()=>{
+      mc.mockResolvedValue({rows:[{bybit_ad_id:"123456"}],rowCount:1});
+      await expect(removeManagedP2PAd("admin","123456")).resolves.toBeUndefined();
+      expect(mc.mock.calls.some(([query, params]) =>
+        typeof query === "string"
+        && query.includes("UPDATE public.target_advertisements")
+        && Array.isArray(params)
+        && params[0] === "123456")).toBe(true);
     });
   });
   describe("disableTargetAd",()=>{
@@ -113,6 +126,5 @@ describe("Target ad verification error mapping", () => {
 });
 describe("Target ad safety",()=>{
   it("no active target blocks all updates",async()=>{mp.mockResolvedValue({rows:[]});expect(await getActiveTargetAdId()).toBeNull();expect(await isTargetAdUpdatePermitted("123456")).toBe(false);});
-  it("only exact target ad ID is permitted",async()=>{mp.mockResolvedValue({rows:[{bybit_ad_id:"123456"}]});expect(await isTargetAdUpdatePermitted("123456")).toBe(true);expect(await isTargetAdUpdatePermitted("234567")).toBe(false);});
-  it("changing target ID blocks previous ad",async()=>{mp.mockResolvedValue({rows:[{bybit_ad_id:"123456"}]});expect(await isTargetAdUpdatePermitted("123456")).toBe(true);mp.mockResolvedValue({rows:[{bybit_ad_id:"234567"}]});expect(await isTargetAdUpdatePermitted("123456")).toBe(false);expect(await isTargetAdUpdatePermitted("234567")).toBe(true);});
+  it("permits each verified ID on the allowlist",async()=>{mp.mockResolvedValue({rows:[{permitted:true}]});expect(await isTargetAdUpdatePermitted("123456")).toBe(true);expect(await isTargetAdUpdatePermitted("234567")).toBe(true);});
 });

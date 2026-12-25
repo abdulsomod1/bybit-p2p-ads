@@ -12,7 +12,6 @@ import {
   isBybitAuthenticationError,
   validateLiveAdUpdate,
   validateProposalAge,
-  type P2PLiveLimits,
 } from "./p2p-live.js";
 
 function makeAd(overrides: Partial<P2PAd> & Pick<P2PAd, "id">): P2PAd {
@@ -49,12 +48,6 @@ const userPayments: P2PPayment[] = [
   { id: "my-bank-method-2", paymentType: "15" },
 ];
 
-const liveLimits: P2PLiveLimits = {
-  minPriceNgn: "500",
-  maxPriceNgn: "3000",
-  maxChangeNgn: "600",
-};
-
 function makeLiveProposal(overrides: Partial<{
   ownAdId: string;
   tokenId: "BTC" | "USDT";
@@ -80,14 +73,13 @@ function makeLiveProposal(overrides: Partial<{
     projectedMarginPercent: "6.6667",
     minimumProfitablePrice: "712.50",
     minimumDifferenceNgn: "1",
-    largeChange: false,
     matchingPaymentTypes: ["14"],
     ...overrides,
   };
 }
 
 describe("P2P dry-run price proposals", () => {
-  it("ranks eligible sellers and flags a meaningful repricing", () => {
+  it("ranks eligible sellers and proposes the best price", () => {
     const ownAd = makeAd({ id: "own-ad", userId: "me", side: "1", price: "2600" });
     const ads = [
       makeAd({ id: "general-ad", authTag: ["GA"], price: "2400" }),
@@ -98,11 +90,7 @@ describe("P2P dry-run price proposals", () => {
     ];
     const markets = new Map([["BTC:NGN:1", ads]]);
 
-    const [proposal] = buildP2PPriceProposals(
-      [ownAd],
-      markets,
-      50,
-    );
+    const [proposal] = buildP2PPriceProposals([ownAd], markets);
 
     expect(proposal).toMatchObject({
       ownAdId: "own-ad",
@@ -111,7 +99,6 @@ describe("P2P dry-run price proposals", () => {
       proposedPrice: "2400.00",
       priceDeltaNgn: "200.00",
       minimumProfitablePrice: "0",
-      largeChange: true,
     });
   });
 
@@ -121,11 +108,7 @@ describe("P2P dry-run price proposals", () => {
     const verifiedAd = makeAd({ id: "verified-ad", side: "0", price: "1200" });
     const markets = new Map([["BTC:NGN:0", [ownMerchantAd, verifiedAd]]]);
 
-    const [proposal] = buildP2PPriceProposals(
-      [ownAd],
-      markets,
-      500,
-    );
+    const [proposal] = buildP2PPriceProposals([ownAd], markets);
 
     expect(proposal?.competitorAdId).toBe("verified-ad");
     expect(proposal?.proposedPrice).toBe("1200.00");
@@ -137,11 +120,7 @@ describe("P2P dry-run price proposals", () => {
     const competitor = makeAd({ id: "verified-ad", side: "1", price: "700" });
     const markets = new Map([["BTC:NGN:1", [competitor]]]);
 
-    expect(buildP2PPriceProposals(
-      [ownAd],
-      markets,
-      600,
-    )).toEqual([]);
+    expect(buildP2PPriceProposals([ownAd], markets)).toEqual([]);
   });
 
   it("ranks candidates by price and keeps only compatible payment and amount limits", () => {
@@ -170,7 +149,6 @@ describe("P2P dry-run price proposals", () => {
     const proposals = buildP2PPriceProposals(
       [ownAd],
       new Map([["BTC:NGN:1", [lowLiquidity, lowCompletion, eligible]]]),
-      600,
     );
     expect(proposals[0]?.competitorAdId).toBe("low-completion");
   });
@@ -182,7 +160,7 @@ describe("P2P dry-run price proposals", () => {
       ["BTC:NGN:1", [makeAd({ id: "cheap-seller", side: "1", price: "2300" })]],
       ["BTC:NGN:0", [makeAd({ id: "expensive-buyer", side: "0", price: "1450" })]],
     ]);
-    const proposals = buildP2PPriceProposals([sellAd, buyAd], marketAds, 600);
+    const proposals = buildP2PPriceProposals([sellAd, buyAd], marketAds);
     expect(proposals.map((proposal) => proposal.proposedPrice)).toEqual(["2300.00", "1450.00"]);
   });
 
@@ -213,95 +191,39 @@ describe("P2P dry-run price proposals", () => {
   it("accepts a matching online fixed-price ad without per-ad reference settings", () => {
     const ad = makeAd({ id: "1234567890123456789", price: "600", minAmount: "5000", maxAmount: "100000" });
 
-    const settings = {
-      adId: "1234567890123456789",
-      tokenId: "BTC" as const,
-      currencyId: "NGN" as const,
-      side: "0" as const,
-      pauseReason: null,
-    };
-
-    expect(() => validateLiveAdUpdate(makeLiveProposal(), ad, liveLimits, settings)).not.toThrow();
+    expect(() => validateLiveAdUpdate(makeLiveProposal(), ad)).not.toThrow();
   });
 
   it("rejects mismatched identifiers, market, direction, or stale current prices", () => {
     const ad = makeAd({ id: "1234567890123456789", price: "600" });
-    const settings = {
-      adId: "1234567890123456789",
-      tokenId: "BTC" as const,
-      currencyId: "NGN" as const,
-      side: "0" as const,
-      pauseReason: null,
-    };
-    expect(() => validateLiveAdUpdate(makeLiveProposal({ ownAdId: "123" }), ad, liveLimits, settings))
+    expect(() => validateLiveAdUpdate(makeLiveProposal({ ownAdId: "123" }), ad))
       .toThrow("Advertisement ID");
-    expect(() => validateLiveAdUpdate(makeLiveProposal({ tokenId: "USDT" }), ad, liveLimits, settings))
+    expect(() => validateLiveAdUpdate(makeLiveProposal({ tokenId: "USDT" }), ad))
       .toThrow("asset or fiat");
-    expect(() => validateLiveAdUpdate(makeLiveProposal({ side: "1" }), ad, liveLimits, settings))
+    expect(() => validateLiveAdUpdate(makeLiveProposal({ side: "1" }), ad))
       .toThrow("trading direction");
-    expect(() => validateLiveAdUpdate(makeLiveProposal({ currentPrice: "650" }), ad, liveLimits, settings))
+    expect(() => validateLiveAdUpdate(makeLiveProposal({ currentPrice: "650" }), ad))
       .toThrow("price changed");
   });
 
   it("rejects offline ads, variable-price ads, and invalid amount limits", () => {
     const baseAd = makeAd({ id: "1234567890123456789" });
-    const settings = {
-      adId: "1234567890123456789",
-      tokenId: "BTC" as const,
-      currencyId: "NGN" as const,
-      side: "0" as const,
-      pauseReason: null,
-    };
-    expect(() => validateLiveAdUpdate(makeLiveProposal(), { ...baseAd, status: 20 }, liveLimits, settings))
+    expect(() => validateLiveAdUpdate(makeLiveProposal(), { ...baseAd, status: 20 }))
       .toThrow("online fixed-price");
-    expect(() => validateLiveAdUpdate(makeLiveProposal(), { ...baseAd, priceType: "1" }, liveLimits, settings))
+    expect(() => validateLiveAdUpdate(makeLiveProposal(), { ...baseAd, priceType: "1" }))
       .toThrow("online fixed-price");
-    expect(() => validateLiveAdUpdate(makeLiveProposal(), { ...baseAd, minAmount: "100", maxAmount: "10" }, liveLimits, settings))
+    expect(() => validateLiveAdUpdate(makeLiveProposal(), { ...baseAd, minAmount: "100", maxAmount: "10" }))
       .toThrow("limits are invalid");
   });
 
-  it("rejects prices outside configured bounds or beyond the maximum change", () => {
+  it("allows large price changes without global price boundaries", () => {
     const ad = makeAd({ id: "1234567890123456789", price: "600" });
-    const settings = {
-      adId: "1234567890123456789",
-      tokenId: "BTC" as const,
-      currencyId: "NGN" as const,
-      side: "0" as const,
-      pauseReason: null,
-    };
-    expect(() => validateLiveAdUpdate(makeLiveProposal({ proposedPrice: "400", priceDeltaNgn: "200" }), ad, liveLimits, settings))
-      .toThrow("price boundaries");
     expect(() => validateLiveAdUpdate(
-      makeLiveProposal({ currentPrice: "50", proposedPrice: "700", priceDeltaNgn: "650" }),
-      { ...ad, price: "50" },
-      liveLimits,
-      settings,
-    ))
-      .toThrow("maximum change");
-    expect(() => validateLiveAdUpdate(makeLiveProposal({ priceDeltaNgn: "99" }), ad, liveLimits, settings))
-      .toThrow("price change is invalid");
-  });
-
-  it("rejects suspicious price changes beyond the maximum deviation percent", () => {
-    const ad = makeAd({ id: "1234567890123456789", price: "600" });
-    const settings = {
-      adId: "1234567890123456789",
-      tokenId: "BTC" as const,
-      currencyId: "NGN" as const,
-      side: "0" as const,
-      pauseReason: null,
-    };
-    // A 16.7% jump (100 NGN on a 600 NGN price) is rejected by the deviation
-    // guard even though the absolute change is below the configured maximum
-    // change (600 NGN). This blocks multi-million-NGN glitch proposals.
-    expect(() => validateLiveAdUpdate(
-      makeLiveProposal({ proposedPrice: "700", priceDeltaNgn: "100.00" }),
+      makeLiveProposal({ proposedPrice: "100000000", priceDeltaNgn: "99999400" }),
       ad,
-      liveLimits,
-      settings,
-    )).toThrow("maximum allowed deviation");
-    // A change of exactly 10% (60 NGN on 600) remains acceptable.
-    expect(() => validateLiveAdUpdate(makeLiveProposal(), ad, liveLimits, settings)).not.toThrow();
+    )).not.toThrow();
+    expect(() => validateLiveAdUpdate(makeLiveProposal({ priceDeltaNgn: "99" }), ad))
+      .toThrow("price change is invalid");
   });
 
   it("requires read-write Advertising only, without P2P-order or Wallet permissions", () => {
@@ -350,11 +272,7 @@ describe("P2P dry-run price proposals", () => {
   it("matches the best competitor price exactly when the own ad is less competitive", () => {
     const ownAd = makeAd({ id: "own-ad", userId: "me", side: "1", price: "1660000" });
     const markets = new Map([["BTC:NGN:1", [makeAd({ id: "leader", side: "1", price: "1650000" })]]]);
-    const [proposal] = buildP2PPriceProposals(
-      [ownAd],
-      markets,
-      600,
-    );
+    const [proposal] = buildP2PPriceProposals([ownAd], markets);
 
     // EXACT PRICE MATCHING: my ad must move to the competitor's exact price.
     expect(proposal?.proposedPrice).toBe("1650000.00");
@@ -367,7 +285,6 @@ describe("P2P dry-run price proposals", () => {
     const [downMove] = buildP2PPriceProposals(
       [ownAd],
       new Map([["BTC:NGN:1", [makeAd({ id: "leader", side: "1", price: "1645000" })]]]),
-      600,
     );
     expect(downMove?.proposedPrice).toBe("1645000.00");
     expect(downMove?.priceDeltaNgn).toBe("5000.00");
@@ -375,7 +292,6 @@ describe("P2P dry-run price proposals", () => {
     const [upMove] = buildP2PPriceProposals(
       [{ ...ownAd, price: "1645000" }],
       new Map([["BTC:NGN:1", [makeAd({ id: "leader", side: "1", price: "1660000" })]]]),
-      600,
     );
     expect(upMove).toBeUndefined();
   });
@@ -385,7 +301,6 @@ describe("P2P dry-run price proposals", () => {
     const proposals = buildP2PPriceProposals(
       [ownAd],
       new Map([["BTC:NGN:0", [makeAd({ id: "leader", side: "0", price: "1200" })]]]),
-      600,
     );
 
     expect(proposals).toEqual([]);
@@ -396,7 +311,6 @@ describe("P2P dry-run price proposals", () => {
     const proposals = buildP2PPriceProposals(
       [ownAd],
       new Map([["BTC:NGN:1", [makeAd({ id: "leader", side: "1", price: "1650000" })]]]),
-      600,
     );
     // Deduplication: identical prices require no update.
     expect(proposals).toEqual([]);

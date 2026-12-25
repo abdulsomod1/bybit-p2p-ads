@@ -8,7 +8,7 @@ import {
   P2PScannerStatus,
   P2PScannerStatusResponse,
   PriceProposal,
-  TargetAdState,
+  ManagedP2PAd,
 } from "./api";
 import { createSecureUuid } from "./uuid";
 
@@ -20,7 +20,6 @@ type ConfigStatus = {
   bybitTestnet: boolean;
   p2pAutoScanEnabled: boolean;
   p2pScanIntervalMs: number;
-  p2pLargeChangeThresholdNgn: number;
 };
 function displayPrice(value: string): string {
   return value.includes(".") ? value.replace(/0+$/, "").replace(/\.$/, "") : value;
@@ -54,16 +53,14 @@ function App() {
   const [liveStatus, setLiveStatus] = useState<P2PLiveStatus | null>(null);
   const [automationMetrics, setAutomationMetrics] = useState<P2PAutomationMetrics | null>(null);
   const [scannerStatus, setScannerStatus] = useState<P2PScannerStatusResponse | null>(null);
-  const [scanIntervalDraft, setScanIntervalDraft] = useState(5_000);
   const [operations, setOperations] = useState<Operation[]>([]);
   const [ownAds, setOwnAds] = useState<OwnP2PAd[]>([]);
   const [ownAdsAvailable, setOwnAdsAvailable] = useState(false);
+  const [managedAds, setManagedAds] = useState<ManagedP2PAd[]>([]);
+  const [managedAdDraftId, setManagedAdDraftId] = useState("");
+  const [managedAdInputError, setManagedAdInputError] = useState("");
   const [proposals, setProposals] = useState<PriceProposal[]>([]);
   const [busy, setBusy] = useState("");
-  // Target Advertisement State
-  const [targetAdState, setTargetAdState] = useState<TargetAdState | null>(null);
-  const [targetAdDraftId, setTargetAdDraftId] = useState("");
-  const [targetAdInputError, setTargetAdInputError] = useState("");
 
   useEffect(() => {
     const handleSessionExpired = () => {
@@ -88,8 +85,8 @@ function App() {
       api.p2pLiveStatus(),
       api.p2pAds(),
       api.p2pAutomationMetrics(),
-      api.getTargetAdStatus(),
       api.p2pScannerStatus(),
+      api.managedAds(),
     ]);
     if (results[0].status === "fulfilled") setHealth(results[0].value);
     if (results[1].status === "fulfilled") setStatus(results[1].value);
@@ -97,15 +94,14 @@ function App() {
     if (results[3].status === "fulfilled") setProposals(results[3].value.proposals);
     if (results[4].status === "fulfilled") {
       setLiveStatus(results[4].value);
-      setScanIntervalDraft(results[4].value.scanIntervalMs);
     }
     if (results[5].status === "fulfilled") {
       setOwnAdsAvailable(results[5].value.available);
       setOwnAdsFromResponse(results[5].value.ads);
     }
     if (results[6].status === "fulfilled") setAutomationMetrics(results[6].value);
-    if (results[7].status === "fulfilled") setTargetAdState(results[7].value);
-    if (results[8].status === "fulfilled") setScannerStatus(results[8].value);
+    if (results[7].status === "fulfilled") setScannerStatus(results[7].value);
+    if (results[8].status === "fulfilled") setManagedAds(results[8].value.ads);
     const failures = results
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => (result.reason instanceof Error && result.reason.message
@@ -140,15 +136,15 @@ function App() {
         api.p2pProposals(),
         api.p2pLiveStatus(),
         api.p2pAutomationMetrics(),
-        api.getTargetAdStatus(),
         api.p2pScannerStatus(),
+        api.managedAds(),
       ])
-        .then(([proposalResult, liveResult, metricsResult, targetAdResult, scannerResult]) => {
+        .then(([proposalResult, liveResult, metricsResult, scannerResult, managedAdsResult]) => {
           setProposals(proposalResult.proposals);
           setLiveStatus(liveResult);
           setAutomationMetrics(metricsResult);
-          setTargetAdState(targetAdResult);
           setScannerStatus(scannerResult);
+          setManagedAds(managedAdsResult.ads);
         })
         .catch((reason: unknown) => setError(
           reason instanceof Error ? reason.message : "Unable to refresh repricing status",
@@ -232,15 +228,14 @@ function App() {
 
   async function setAutomaticRepricing(enabled: boolean) {
     if (enabled && !window.confirm(
-      "Enable AUTOMATIC LIVE repricing for the verified target advertisement? " +
-      "Valid price changes will be submitted without per-change confirmation.",
+      `Enable AUTOMATIC LIVE repricing only for the ${managedAds.length} verified ad ID(s) on your managed list? ` +
+      "Prices will be updated automatically to match the best compatible market price.",
     )) return;
     setError("");
     setBusy("auto");
     try {
-      const result = await api.setAutomaticRepricing(enabled, scanIntervalDraft);
+      const result = await api.setAutomaticRepricing(enabled);
       setLiveStatus(result);
-      setScanIntervalDraft(result.scanIntervalMs);
       setAutomationMetrics(await api.p2pAutomationMetrics());
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to change automatic repricing");
@@ -275,55 +270,37 @@ function App() {
     }
   }
 
-  async function verifyTargetAd() {
-    const adId = targetAdDraftId.trim();
-    if (!adId) {
-      setTargetAdInputError("Please enter a valid Advertisement ID");
-      return;
-    }
-    if (!/^\d{1,32}$/.test(adId)) {
-      setTargetAdInputError("Advertisement ID must be 1-32 digits");
+  async function addManagedAd(event: FormEvent) {
+    event.preventDefault();
+    const bybitAdId = managedAdDraftId.trim();
+    if (!/^\d{1,32}$/.test(bybitAdId)) {
+      setManagedAdInputError("Advertisement ID must contain 1-32 digits");
       return;
     }
     setError("");
-    setTargetAdInputError("");
-    setBusy("target-verify");
+    setManagedAdInputError("");
+    setBusy("managed-add");
     try {
-      const result = await api.verifyTargetAd(adId);
-      setTargetAdState((prev) => prev ? { ...prev, targetAd: result.targetAd, status: "verified" } : null);
-      setTargetAdDraftId("");
+      await api.addManagedAd(bybitAdId);
+      setManagedAds((await api.managedAds()).ads);
+      setManagedAdDraftId("");
     } catch (reason) {
-      setTargetAdInputError(reason instanceof Error ? reason.message : "Verification failed");
+      setManagedAdInputError(reason instanceof Error ? reason.message : "Unable to verify this advertisement ID");
     } finally {
       setBusy("");
     }
   }
 
-  async function handleDisableTargetAd() {
-    if (!window.confirm("Disable automatic management for the target advertisement?")) return;
+  async function removeManagedAd(bybitAdId: string) {
+    if (!window.confirm(`Remove advertisement ${bybitAdId} from automatic repricing?`)) return;
     setError("");
-    setBusy("target-disable");
+    setBusy(`managed-remove:${bybitAdId}`);
     try {
-      const result = await api.disableTargetAd();
-      setTargetAdState(result);
+      setManagedAds((await api.removeManagedAd(bybitAdId)).ads);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Failed to disable target ad");
+      setError(reason instanceof Error ? reason.message : "Unable to remove the managed advertisement");
     } finally {
       setBusy("");
-    }
-  }
-
-  function targetAdStatusLabel(status: TargetAdState["status"]): string {
-    switch (status) {
-      case "not_configured": return "Not configured";
-      case "verification_pending": return "Verification pending";
-      case "verified": return "Verified (enable Auto to activate)";
-      case "active": return "Active - managing target ad";
-      case "disabled": return "Disabled";
-      case "advertisement_not_found": return "Advertisement not found";
-      case "ownership_verification_failed": return "Ownership verification failed";
-      case "update_failed": return "Update failed";
-      default: return status;
     }
   }
 
@@ -410,8 +387,8 @@ function App() {
                 : "Not configured"}</strong>
             </article>
             <article>
-              <span>Target ad verification</span>
-              <strong>{targetAdState ? targetAdStatusLabel(targetAdState.status) : "Loading..."}</strong>
+              <span>Allowlisted ad IDs</span>
+              <strong>{managedAds.length}</strong>
             </article>
             <article>
               <span>Market scanner</span>
@@ -442,8 +419,8 @@ function App() {
                 : "—"}</strong>
             </article>
             <article>
-              <span>Target ad loaded by last scan</span>
-              <strong>{scannerStatus?.scanner.lastTargetAdId ?? "—"}</strong>
+              <span>Price changes found last scan</span>
+              <strong>{scannerStatus?.scanner.lastScanProposalCount ?? "—"}</strong>
             </article>
           </div>
           {scannerStatus?.scanner.lastScanError && (
@@ -452,9 +429,8 @@ function App() {
             </div>
           )}
           <p>
-            Connection, verification, scanner, and update status are tracked independently:
-            configured credentials, verified target ownership, the running scan scheduler, and
-            executed advertisement price updates are separate states.
+            Every listed advertisement is verified against your Bybit account.
+            Only IDs on this allowlist can be repriced.
           </p>
         </section>
         <section className="panel">
@@ -472,7 +448,6 @@ function App() {
                   || liveStatus?.mode === "live"
                   || !status?.databaseConfigured
                   || !status?.bybitCredentialsConfigured
-                  || !liveStatus?.limitsConfigured
                 }
               >
                 {busy === "live-enable" ? "Verifying permissions..." : "Enable LIVE"}
@@ -484,9 +459,9 @@ function App() {
                   busy !== ""
                   || !status?.databaseConfigured
                   || !status?.bybitCredentialsConfigured
-                  || !liveStatus?.limitsConfigured
                   || liveStatus?.mode !== "live"
                   || liveStatus?.emergencyStopped
+                  || (!liveStatus?.automaticRepricingEnabled && managedAds.length === 0)
                 }
               >
                 {busy === "auto"
@@ -500,23 +475,24 @@ function App() {
               </button>
             </div>
             {(busy !== "" || !status?.databaseConfigured || !status?.bybitCredentialsConfigured
-              || !liveStatus?.limitsConfigured || liveStatus === null || liveStatus?.emergencyStopped) && (
+              || liveStatus === null || liveStatus?.emergencyStopped
+              || (!liveStatus?.automaticRepricingEnabled && managedAds.length === 0)) && (
               <div className="alert warning" role="status">
-                <strong>LIVE / Auto controls are currently disabled.</strong>
+                <strong>Automatic repricing is unavailable or a control is disabled.</strong>
                 <ul style={{ margin: "0.4rem 0 0", paddingLeft: "1.1rem" }}>
                   {busy !== "" && <li>Another operation is still running — wait for it to finish, then retry.</li>}
                   {liveStatus === null && <li>Live status could not be loaded. Check that the server restarted and the database (p2p_live_control) is available.</li>}
                   {!status?.databaseConfigured && <li>Database not configured: set DATABASE_URL in the server .env.</li>}
                   {!status?.bybitCredentialsConfigured && <li>Bybit credentials missing: set BYBIT_API_KEY and BYBIT_API_SECRET in the server .env.</li>}
-                  {!liveStatus?.limitsConfigured && liveStatus !== null && (
-                    <li>LIVE price limits are not configured: set P2P_LIVE_MIN_PRICE_NGN, P2P_LIVE_MAX_PRICE_NGN and P2P_LIVE_MAX_CHANGE_NGN in the server .env and <strong>restart the server</strong>.</li>
+                  {!liveStatus?.automaticRepricingEnabled && managedAds.length === 0 && (
+                    <li>Add and verify at least one advertisement ID in the managed-ad list before enabling Auto.</li>
                   )}
                   {liveStatus?.emergencyStopped && <li>EMERGENCY STOP is latched — click <strong>Enable LIVE</strong> to clear it after the reason is resolved.</li>}
                 </ul>
               </div>
             )}
             {liveStatus?.mode !== "live" && !liveStatus?.emergencyStopped && !busy
-              && status?.databaseConfigured && status?.bybitCredentialsConfigured && liveStatus?.limitsConfigured && (
+              && status?.databaseConfigured && status?.bybitCredentialsConfigured && (
               <div className="alert" role="status">
                 Enable <strong>LIVE</strong> first; the <strong>Enable Auto</strong> button unlocks only after LIVE mode is active.
               </div>
@@ -525,37 +501,12 @@ function App() {
           <p>
             {liveStatus?.mode === "live" && !liveStatus.emergencyStopped
               ? liveStatus.automaticRepricingEnabled
-                ? "Automatic repricing is ON for the verified target advertisement. Every update is checked against live price and movement limits."
+                ? `Automatic repricing is ON for the ${managedAds.length} verified ad ID(s) on your managed list.`
                 : "LIVE is armed, but automatic repricing is OFF. No ad changes happen until Auto is explicitly enabled."
               : "DRY-RUN is the default after every restart. No advertisement changes are sent until an admin enables LIVE."}
             {" "}Payments, order completion, asset release, withdrawals, and transfers are not automated.
           </p>
-          <div className="settings-row">
-            <label>
-              Scan interval (seconds)
-              <input
-                type="number"
-                min={0.5}
-                max={300}
-                step={0.1}
-                value={scanIntervalDraft / 1000}
-                onChange={(event) => setScanIntervalDraft(Math.round(Number(event.target.value) * 1000))}
-              />
-            </label>
-            <button
-              className="secondary"
-              onClick={() => setAutomaticRepricing(Boolean(liveStatus?.automaticRepricingEnabled))}
-              disabled={busy !== ""}
-            >
-              Save interval
-            </button>
-            <span>Minimum 0.5 seconds; scans never overlap and API requests remain paced to protect Bybit rate limits.</span>
-          </div>
-          <p>
-            Live price range: {liveStatus?.limitsConfigured
-              ? `₦${liveStatus.minPriceNgn}–₦${liveStatus.maxPriceNgn}; maximum change ₦${liveStatus.maxChangeNgn}`
-              : "not configured. Set P2P_LIVE_MIN_PRICE_NGN and P2P_LIVE_MAX_PRICE_NGN in the server environment."}
-          </p>
+          <p>Updates follow the best compatible verified market price. Bybit’s own request pacing and update limits still apply.</p>
           {liveStatus?.permissionsVerifiedAt && (
             <p>Bybit Advertising permission last verified: {new Date(liveStatus.permissionsVerifiedAt).toLocaleString()}. It is checked again before each update.</p>
           )}
@@ -566,108 +517,66 @@ function App() {
         <section className="panel">
           <div className="panel-head">
             <div>
-              <p className="eyebrow">Target Advertisement</p>
-              <h2>Specific ad management</h2>
-            </div>
-            <div className="panel-head">
-              <span className={`status ${targetAdState?.status === "active" ? "success-text" : targetAdState?.status === "verified" || targetAdState?.status === "not_configured" ? "" : "warning-text"}`}>
-                {targetAdState ? targetAdStatusLabel(targetAdState.status) : "Loading..."}
-              </span>
+              <p className="eyebrow">Managed advertisement IDs</p>
+              <h2>Ads the bot may reprice</h2>
             </div>
           </div>
           <p>
-            Specify the exact Bybit P2P Advertisement ID the bot is permitted to manage.
-            The bot will ONLY update this advertisement — all other ads remain untouched.
-            Verification confirms ownership before activation.
+            Only IDs in this list are eligible for automatic price updates. Adding an ID verifies that the ad
+            belongs to your Bybit account. Each ad is limited to 10 update attempts per rolling five minutes.
+            Removing an ID blocks subsequent updates; a request already sent to Bybit may still complete.
           </p>
-          {targetAdState?.targetAd ? (
-            <div className="metrics" style={{ marginBottom: "1rem" }}>
-              <article>
-                <span>Ad ID</span>
-                <strong>{targetAdState.targetAd.bybitAdId}</strong>
-              </article>
-              <article>
-                <span>Asset</span>
-                <strong>{targetAdState.targetAd.asset ?? "—"}</strong>
-              </article>
-              <article>
-                <span>Fiat</span>
-                <strong>{targetAdState.targetAd.fiatCurrency ?? "—"}</strong>
-              </article>
-              <article>
-                <span>Current price</span>
-                <strong>{targetAdState.targetAd.currentPrice ? `₦${targetAdState.targetAd.currentPrice}` : "—"}</strong>
-              </article>
-              <article>
-                <span>Status</span>
-                <strong>{targetAdState.targetAd.verificationStatus}</strong>
-              </article>
-              <article>
-                <span>Active</span>
-                <strong>{targetAdState.targetAd.isActive ? "Yes" : "No"}</strong>
-              </article>
-              <article>
-                <span>Last verified</span>
-                <strong>
-                  {targetAdState.targetAd.lastVerifiedAt
-                    ? new Date(targetAdState.targetAd.lastVerifiedAt).toLocaleString()
-                    : "Never"}
-                </strong>
-              </article>
-              <article>
-                <span>Last update</span>
-                <strong>
-                  {targetAdState.targetAd.lastSuccessfulUpdateAt
-                    ? new Date(targetAdState.targetAd.lastSuccessfulUpdateAt).toLocaleString()
-                    : (scannerStatus?.mode ?? liveStatus?.mode ?? "dry_run") === "live"
-                      ? "Never"
-                      : "Never (DRY-RUN: no live advertisement updates are executed)"}
-                </strong>
-              </article>
-            </div>
-          ) : (
-            <p className="empty">No target advertisement configured.</p>
-          )}
-          <div className="settings-row">
+          {managedAds.length === 0
+            ? <p className="empty">No ad IDs are allowlisted. Add and verify an ID before enabling Auto.</p>
+            : (
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>Advertisement ID</th><th>Market</th><th>Current price</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {managedAds.map((ad) => (
+                      <tr key={ad.bybitAdId}>
+                        <td><strong>{ad.bybitAdId}</strong></td>
+                        <td>{ad.asset}/{ad.fiatCurrency}</td>
+                        <td>{ad.currentPrice ? `₦${displayPrice(ad.currentPrice)}` : "—"}</td>
+                        <td>
+                          <button
+                            className="danger"
+                            onClick={() => removeManagedAd(ad.bybitAdId)}
+                            disabled={busy !== ""}
+                          >
+                            {busy === `managed-remove:${ad.bybitAdId}` ? "Removing..." : "Remove"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          <form className="settings-row" onSubmit={addManagedAd}>
             <label>
               Advertisement ID
               <input
                 type="text"
                 inputMode="numeric"
-                placeholder="e.g. 123456"
-                value={targetAdDraftId}
-                onChange={(e) => {
-                  setTargetAdDraftId(e.target.value.replace(/\D/g, ""));
-                  setTargetAdInputError("");
+                value={managedAdDraftId}
+                onChange={(event) => {
+                  setManagedAdDraftId(event.target.value.replace(/\D/g, ""));
+                  setManagedAdInputError("");
                 }}
-                disabled={busy !== ""}
                 maxLength={32}
+                disabled={busy !== "" || !status?.bybitCredentialsConfigured}
               />
             </label>
             <button
               className="primary"
-              onClick={verifyTargetAd}
-              disabled={busy !== "" || !targetAdDraftId.trim() || !status?.bybitCredentialsConfigured}
+              type="submit"
+              disabled={busy !== "" || !managedAdDraftId || !status?.bybitCredentialsConfigured}
             >
-              {busy === "target-verify" ? "Verifying..." : "Verify & Save Target"}
+              {busy === "managed-add" ? "Verifying ownership..." : "Add & verify ID"}
             </button>
-            {targetAdState?.targetAd?.isActive && (
-              <button
-                className="danger"
-                onClick={handleDisableTargetAd}
-                disabled={busy !== ""}
-              >
-                {busy === "target-disable" ? "Disabling..." : "Disable"}
-              </button>
-            )}
-          </div>
-          {targetAdInputError && (
-            <div className="alert error" role="alert">{targetAdInputError}</div>
-          )}
-          <p>
-            Only advertisements you own can be verified and set as the target.
-            Automatic repricing requires both LIVE mode and Auto to be enabled.
-          </p>
+          </form>
+          {managedAdInputError && <div className="alert error" role="alert">{managedAdInputError}</div>}
         </section>
         <section className="panel">
           <div className="panel-head">
@@ -699,7 +608,7 @@ function App() {
                   </table>
                 </div>
               )}
-          <p>Only the verified target advertisement is eligible for automatic price updates. Other advertisements remain unchanged.</p>
+          <p>Only allowlisted ad IDs are updated. Eligible online fixed-price ads are compared independently against their compatible markets.</p>
         </section>
         <section className="panel">
           <div className="panel-head">
@@ -710,17 +619,11 @@ function App() {
           </div>
           <p>
             {liveStatus?.automaticRepricingEnabled
-              ? "The verified target ad is automatically repriced to match the best compatible verified advertiser."
+              ? "Allowlisted ads are automatically repriced to match their best compatible market price."
               : "Market scans are read-only; no ad changes are made until LIVE and automatic repricing are explicitly enabled."}
             {" "}{status?.p2pAutoScanEnabled ? `Automatic scans target every ${formatScanInterval(liveStatus?.scanIntervalMs ?? status.p2pScanIntervalMs ?? 5_000)}.` : "Automatic scans are disabled."}
             {" "}The comparison selects the best price among matching online Verified Advertiser (VA) ads with compatible order limits; sellers use the lowest price and buyers the highest.
           </p>
-          <p>Changes greater than ₦{status?.p2pLargeChangeThresholdNgn ?? 600} are flagged. Large changes also generate a server warning.</p>
-          {proposals.some((proposal) => proposal.largeChange) && (
-            <div className="alert warning" role="status">
-              Large proposed price change detected. Configured live price boundaries and movement limits still apply.
-            </div>
-          )}
           {proposals.length === 0 ? <p className="empty">No price changes proposed yet. A proposal requires an online own ad and a matching verified competitor payment method.</p> : (
             <div className="table-wrap">
               <table>
@@ -735,7 +638,7 @@ function App() {
                       <td>₦{displayPrice(proposal.currentPrice)}</td>
                       <td>{proposal.competitorNickname || proposal.competitorAdId}<br />{proposal.competitorAdId}</td>
                       <td><strong>₦{displayPrice(proposal.proposedPrice)}</strong></td>
-                      <td>₦{displayPrice(proposal.priceDeltaNgn)}{proposal.largeChange && <><br /><span className="status warning-text">Large change</span></>}</td>
+                      <td>₦{displayPrice(proposal.priceDeltaNgn)}</td>
                       <td><span className={`status ${proposal.executionStatus === "updated" ? "success-text" : proposal.executionStatus === "failed" || proposal.executionStatus === "paused" ? "warning-text" : ""}`}>
                         {proposal.executionStatus === "updated" ? "Bybit confirmed" : proposal.executionStatus.toUpperCase()}
                       </span><br /><small>{proposal.executionMessage}</small></td>

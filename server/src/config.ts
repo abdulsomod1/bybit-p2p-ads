@@ -40,11 +40,6 @@ export const config = {
   redisEnabled: process.env.REDIS_ENABLED !== "false" && Boolean(process.env.REDIS_URL?.trim()),
   p2pAutoScanEnabled: process.env.P2P_AUTO_SCAN !== "false",
   p2pScanIntervalMs: Number(process.env.P2P_SCAN_INTERVAL_MS ?? 5_000),
-  p2pLargeChangeThresholdNgn: Number(process.env.P2P_LARGE_CHANGE_THRESHOLD_NGN ?? 600),
-  p2pLiveMinPriceNgn: process.env.P2P_LIVE_MIN_PRICE_NGN?.trim() ?? "",
-  p2pLiveMaxPriceNgn: process.env.P2P_LIVE_MAX_PRICE_NGN?.trim() ?? "",
-  p2pLiveMaxChangeNgn: process.env.P2P_LIVE_MAX_CHANGE_NGN?.trim() || "2000",
-  p2pMaximumUpdatesPerAdPerMinute: Number(process.env.P2P_MAX_UPDATES_PER_AD_PER_MINUTE ?? 1),
   p2pMaximumMarketDataAgeMs: Number(
     process.env.P2P_MAX_MARKET_DATA_AGE_MS
       ?? Math.max(Number(process.env.P2P_SCAN_INTERVAL_MS ?? 5_000) * 3, 15_000),
@@ -55,9 +50,6 @@ export const config = {
   // Transient scan failures are tolerated until this many consecutive cycles fail
   // before automatic repricing is paused in the database.
   p2pScanFailuresBeforePause: Number(process.env.P2P_SCAN_FAILURES_BEFORE_PAUSE ?? 3),
-  // When true the scanner only polls the target advertisement's market each cycle,
-  // which is the fastest Bybit-compliant polling strategy.
-  p2pScanTargetMarketOnly: process.env.P2P_SCAN_TARGET_MARKET_ONLY !== "false",
   // ---- Centralized Bybit API rate limiting (see bybit-limiter.ts) ----
   // Maximum concurrent in-flight requests to Bybit from this process.
   bybitMaxConcurrentRequests: Number(process.env.BYBIT_MAX_CONCURRENT_REQUESTS ?? 2),
@@ -85,12 +77,6 @@ export const config = {
   // per scan (page size is 300 ads). Best-price competitors appear first in
   // Bybit's ordering, so a bounded page count preserves accurate comparisons.
   p2pMaxOnlinePages: Number(process.env.P2P_MAX_ONLINE_PAGES ?? 3),
-  // ---- Price safety ----
-  // Maximum relative deviation (%) between an advertisement's current price
-  // and a proposed price. Proposals beyond this deviation are rejected before
-  // any live update is attempted (defense against data glitches producing
-  // multi-million-NGN price jumps).
-  p2pMaxPriceDeviationPercent: Number(process.env.P2P_MAX_PRICE_DEVIATION_PERCENT ?? 10),
   // ---- Update execution ----
   // Concurrent advertisement-update executions (1 = fully serialized, safest).
   p2pUpdateConcurrency: Number(process.env.P2P_UPDATE_CONCURRENCY ?? 1),
@@ -101,14 +87,6 @@ export function validateProductionConfig(): void {
     || config.p2pScanIntervalMs < MIN_P2P_SCAN_INTERVAL_MS
     || config.p2pScanIntervalMs > MAX_P2P_SCAN_INTERVAL_MS) {
     throw new Error(`P2P_SCAN_INTERVAL_MS must be an integer between ${MIN_P2P_SCAN_INTERVAL_MS} and ${MAX_P2P_SCAN_INTERVAL_MS}`);
-  }
-  if (!Number.isFinite(config.p2pLargeChangeThresholdNgn) || config.p2pLargeChangeThresholdNgn < 0) {
-    throw new Error("P2P_LARGE_CHANGE_THRESHOLD_NGN must be a non-negative number");
-  }
-  if (!Number.isSafeInteger(config.p2pMaximumUpdatesPerAdPerMinute)
-    || config.p2pMaximumUpdatesPerAdPerMinute < 1
-    || config.p2pMaximumUpdatesPerAdPerMinute > 2) {
-    throw new Error("P2P_MAX_UPDATES_PER_AD_PER_MINUTE must be an integer between 1 and 2");
   }
   if (!Number.isSafeInteger(config.p2pMaximumMarketDataAgeMs)
     || config.p2pMaximumMarketDataAgeMs < config.p2pScanIntervalMs) {
@@ -155,12 +133,6 @@ export function validateProductionConfig(): void {
   if (!Number.isSafeInteger(config.p2pMaxOnlinePages) || config.p2pMaxOnlinePages < 1
     || config.p2pMaxOnlinePages > 100) {
     throw new Error("P2P_MAX_ONLINE_PAGES must be an integer between 1 and 100");
-  }
-  // ---- Price safety settings ----
-  if (!Number.isFinite(config.p2pMaxPriceDeviationPercent)
-    || config.p2pMaxPriceDeviationPercent <= 0
-    || config.p2pMaxPriceDeviationPercent > 100) {
-    throw new Error("P2P_MAX_PRICE_DEVIATION_PERCENT must be a number between 0 (exclusive) and 100");
   }
   // ---- Update execution settings ----
   if (!Number.isSafeInteger(config.p2pUpdateConcurrency)

@@ -90,21 +90,11 @@ export type P2PPriceProposal = {
   competitorAuthTags: string[];
   proposedPrice: string;
   priceDeltaNgn: string;
-  largeChange: boolean;
   matchingPaymentTypes: string[];
   estimatedProfitPerToken: string;
   projectedMarginPercent: string;
   minimumProfitablePrice: string;
   minimumDifferenceNgn: string;
-};
-
-export type P2PAdRepricingConfig = {
-  adId: string;
-  tokenId: "BTC" | "USDT";
-  currencyId: "NGN";
-  side: "0" | "1";
-  enabled: boolean;
-  pauseReason?: string | null;
 };
 
 export type P2PMarketScope = {
@@ -518,10 +508,8 @@ export async function fetchP2PUserPayments(): Promise<P2PPayment[]> {
 export function buildP2PPriceProposals(
   ownAds: P2PAd[],
   marketAdsByKey: ReadonlyMap<string, P2PAd[]>,
-  largeChangeThresholdNgn: number,
 ): P2PPriceProposal[] {
   const ownUserIds = new Set(ownAds.flatMap((ad) => ad.userId ? [ad.userId] : []));
-  const threshold = ngnUnits(String(largeChangeThresholdNgn), "Large-change threshold");
   const proposals: P2PPriceProposal[] = [];
 
   for (const ownAd of ownAds) {
@@ -598,7 +586,6 @@ export function buildP2PPriceProposals(
       competitorAuthTags: competitor.authTag,
       proposedPrice: formatNgnUnits(proposedPrice),
       priceDeltaNgn: formatNgnUnits(actualDelta),
-      largeChange: actualDelta > threshold,
       matchingPaymentTypes,
       estimatedProfitPerToken: "0",
       projectedMarginPercent: "0",
@@ -671,8 +658,6 @@ export async function verifyP2PLivePermissions(): Promise<{
 }
 
 export async function scanP2PMarket(
-  largeChangeThresholdNgn: number,
-  repricingConfigs: ReadonlyMap<string, P2PAdRepricingConfig>,
   marketScope?: P2PMarketScope,
 ): Promise<{
   proposals: P2PPriceProposal[];
@@ -712,18 +697,8 @@ export async function scanP2PMarket(
       : 0,
     rateLimitWarnings: metrics.rateLimitWarnings,
   }, "P2P market data received");
-  const proposals = buildP2PPriceProposals(
-    ownAds,
-    marketAdsByKey,
-    largeChangeThresholdNgn,
-  );
-  logger.info({
-    proposalCount: proposals.length,
-    largeChangeCount: proposals.filter((proposal) => proposal.largeChange).length,
-    repricingConfigsLoaded: repricingConfigs.size,
-    enabledRepricingConfigs: [...repricingConfigs.values()]
-      .filter((repricingConfig) => repricingConfig.enabled).length,
-  }, "P2P comparison completed");
+  const proposals = buildP2PPriceProposals(ownAds, marketAdsByKey);
+  logger.info({ proposalCount: proposals.length }, "P2P comparison completed");
   return {
     proposals,
     metrics: {

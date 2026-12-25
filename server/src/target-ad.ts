@@ -232,6 +232,57 @@ export async function getTargetAdState(): Promise<TargetAdState> {
   };
 }
 
+export async function getManagedP2PAds(): Promise<TargetAdvertisement[]> {
+  const result = await pool.query(
+    `SELECT id, bybit_ad_id, asset, fiat_currency, current_price,
+            is_active, verification_status, last_verified_at,
+            last_successful_update_at, created_at, updated_at
+     FROM public.target_advertisements
+     WHERE is_active = TRUE AND verification_status = 'verified'
+     ORDER BY created_at DESC`,
+  );
+  return result.rows.map((row) => mapRow(row as TargetAdRow));
+}
+
+export async function removeManagedP2PAd(
+  actor: string,
+  bybitAdId: string,
+  requestId?: string,
+): Promise<void> {
+  if (!/^\d{1,32}$/.test(bybitAdId)) {
+    throw new TargetAdError("Advertisement ID must be 1-32 digits");
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const removed = await client.query(
+      `UPDATE public.target_advertisements
+       SET is_active = FALSE, updated_at = NOW()
+       WHERE bybit_ad_id = $1 AND is_active = TRUE
+       RETURNING bybit_ad_id`,
+      [bybitAdId],
+    );
+    if (!removed.rowCount) {
+      throw new TargetAdError("Advertisement is not in the managed-ad list", 404);
+    }
+    await insertAuditEvent(client, requestId, actor, "p2p_managed_ad_removed", "success", {
+      bybitAdId,
+    });
+    await client.query("COMMIT");
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackError) {
+      logger.error({
+        errorName: rollbackError instanceof Error ? rollbackError.name : "UnknownError",
+      }, "Failed to roll back managed advertisement removal");
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function verifyAndSetTargetAd(
   actor: string,
   bybitAdId: string,
@@ -288,6 +339,13 @@ export async function verifyAndSetTargetAd(
     throw error;
   }
 
+  if (targetAd.id !== bybitAdId
+    || (targetAd.tokenId !== "BTC" && targetAd.tokenId !== "USDT")
+    || targetAd.currencyId !== "NGN"
+    || (targetAd.side !== "0" && targetAd.side !== "1")) {
+    throw new TargetAdError("Only BTC/NGN and USDT/NGN advertisements can be added");
+  }
+
   // Step 4: Verify ownership - check if ad belongs to authenticated account
   const ownAds = await fetchOwnAds(targetAd.tokenId as "BTC" | "USDT", targetAd.side as "0" | "1");
   const belongsToAccount = ownAds.some((ad) => ad.id === bybitAdId);
@@ -327,19 +385,10 @@ export async function verifyAndSetTargetAd(
     );
   }
 
-  // Step 5: Save the verified target ad in the database
+  // Save this verified ad without deactivating any other allowlisted ads.
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-
-    // Deactivate all other target ads first
-    await client.query(
-      `UPDATE public.target_advertisements
-       SET is_active = FALSE, updated_at = NOW()
-       WHERE is_active = TRUE`,
-    );
-
-    // Insert or update the target ad
     const result = await client.query(
       `INSERT INTO public.target_advertisements
         (bybit_ad_id, asset, fiat_currency, current_price, is_active, verification_status, last_verified_at)
@@ -360,59 +409,13 @@ export async function verifyAndSetTargetAd(
 
     const row = result.rows[0] as TargetAdRow;
 
-    // Keep an enabled internal record for the verified target. Price and margin
-    // references are not used; the scanner follows the best compatible ad.
-    await client.query(
-      `INSERT INTO public.p2p_ad_repricing_configs (
-         ad_id, token_id, currency_id, side, enabled, reference_price,
-         minimum_margin_percent, competitive_offset_ngn, minimum_difference_ngn,
-         minimum_competitor_liquidity_ngn, min_recent_order_num, min_recent_execute_rate,
-         pricing_parameters_updated_at, pause_reason, paused_at, updated_by, updated_at
-       ) VALUES ($1, $2, $3, $4, TRUE, NULL, NULL, '0', '0.01', '0', 0, '0', NOW(), NULL, NULL, $5, NOW())
-       ON CONFLICT (ad_id) DO UPDATE SET
-         token_id = EXCLUDED.token_id,
-         currency_id = EXCLUDED.currency_id,
-         side = EXCLUDED.side,
-         enabled = TRUE,
-         reference_price = NULL,
-         minimum_margin_percent = NULL,
-         competitive_offset_ngn = '0',
-         minimum_difference_ngn = '0.01',
-         pricing_parameters_updated_at = NOW(),
-         pause_reason = CASE
-           WHEN p2p_ad_repricing_configs.pause_reason =
-             'Reference price or minimum margin is missing, invalid, or stale'
-           THEN NULL ELSE p2p_ad_repricing_configs.pause_reason
-         END,
-         paused_at = CASE
-           WHEN p2p_ad_repricing_configs.pause_reason =
-             'Reference price or minimum margin is missing, invalid, or stale'
-           THEN NULL ELSE p2p_ad_repricing_configs.paused_at
-         END,
-         updated_by = EXCLUDED.updated_by,
-         updated_at = NOW()`,
-      [
-        bybitAdId,
-        targetAd.tokenId,
-        targetAd.currencyId,
-        targetAd.side === "0" ? 0 : 1,
-        actor,
-      ],
-    );
-    logger.info({
-      bybitAdId,
-      tokenId: targetAd.tokenId,
-      side: targetAd.side,
-    }, "Seeded automatic repricing configuration for the verified target advertisement");
-
-    await insertAuditEvent(client, requestId, actor, "target_ad_verification", "success", {
+    await insertAuditEvent(client, requestId, actor, "p2p_managed_ad_added", "success", {
       bybitAdId,
       tokenId: targetAd.tokenId,
       currencyId: targetAd.currencyId,
       side: targetAd.side,
       currentPrice: targetAd.price,
       status: targetAd.status,
-      repricingConfigSeeded: true,
     });
 
     await client.query("COMMIT");
@@ -534,6 +537,14 @@ export async function getActiveTargetAd(): Promise<ActiveTargetAd | null> {
 }
 
 export async function isTargetAdUpdatePermitted(adId: string): Promise<boolean> {
-  const targetAdId = await getActiveTargetAdId();
-  return targetAdId === adId;
+  const result = await pool.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM public.target_advertisements
+       WHERE bybit_ad_id = $1
+         AND is_active = TRUE
+         AND verification_status = 'verified'
+     ) AS permitted`,
+    [adId],
+  );
+  return result.rows[0]?.permitted === true;
 }

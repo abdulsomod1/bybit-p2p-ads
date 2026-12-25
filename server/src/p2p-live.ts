@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { config, MAX_P2P_SCAN_INTERVAL_MS, MIN_P2P_SCAN_INTERVAL_MS } from "./config.js";
+import { config } from "./config.js";
 import { logger } from "./logger.js";
 import { pool } from "./db.js";
 import { BybitRequestError } from "./bybit.js";
@@ -17,21 +17,14 @@ import {
 } from "./p2p.js";
 import { getP2PProposalById, type StoredP2PProposal } from "./p2p-monitor.js";
 import {
-  checkDistributedRateLimit,
   releaseAdUpdateLock,
   serverInstanceId,
   tryAcquireAdUpdateLock,
 } from "./redis.js";
-import { getActiveTargetAdId, recordTargetAdUpdate } from "./target-ad.js";
+import { isTargetAdUpdatePermitted } from "./target-ad.js";
 
 const proposalMaximumAgeMs = config.p2pMaximumMarketDataAgeMs;
 const liveAdIdPattern = /^\d{1,32}$/;
-
-export type P2PLiveLimits = {
-  minPriceNgn: string;
-  maxPriceNgn: string;
-  maxChangeNgn: string;
-};
 
 export type P2PLiveStatus = {
   mode: "dry_run" | "live";
@@ -39,10 +32,6 @@ export type P2PLiveStatus = {
   automaticRepricingEnabled: boolean;
   scanIntervalMs: number;
   permissionsVerifiedAt: string | null;
-  minPriceNgn: string | null;
-  maxPriceNgn: string | null;
-  maxChangeNgn: string;
-  limitsConfigured: boolean;
 };
 
 export class P2PLiveError extends Error {
@@ -54,32 +43,6 @@ export class P2PLiveError extends Error {
     super(message);
     this.name = "P2PLiveError";
   }
-}
-
-function configuredLimits(): P2PLiveLimits | null {
-  const { p2pLiveMinPriceNgn, p2pLiveMaxPriceNgn, p2pLiveMaxChangeNgn } = config;
-  if (!p2pLiveMinPriceNgn || !p2pLiveMaxPriceNgn || !p2pLiveMaxChangeNgn) return null;
-  try {
-    const min = ngnUnits(p2pLiveMinPriceNgn, "P2P live minimum price");
-    const max = ngnUnits(p2pLiveMaxPriceNgn, "P2P live maximum price");
-    const change = ngnUnits(p2pLiveMaxChangeNgn, "P2P live maximum price change");
-    if (min <= 0n || max < min || change <= 0n) return null;
-    return {
-      minPriceNgn: p2pLiveMinPriceNgn,
-      maxPriceNgn: p2pLiveMaxPriceNgn,
-      maxChangeNgn: p2pLiveMaxChangeNgn,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function requireConfiguredLimits(): P2PLiveLimits {
-  const limits = configuredLimits();
-  if (!limits) {
-    throw new P2PLiveError("Set valid P2P_LIVE_MIN_PRICE_NGN, P2P_LIVE_MAX_PRICE_NGN, and P2P_LIVE_MAX_CHANGE_NGN values before enabling live updates", 503);
-  }
-  return limits;
 }
 
 function assertCredentialsConfigured(): void {
@@ -96,7 +59,7 @@ type LiveControlRow = {
   permissions_verified_at: Date | string | null;
 };
 
-function mapControl(row: LiveControlRow, limits: P2PLiveLimits | null): P2PLiveStatus {
+function mapControl(row: LiveControlRow): P2PLiveStatus {
   return {
     mode: row.live_enabled && !row.emergency_stopped ? "live" : "dry_run",
     emergencyStopped: row.emergency_stopped,
@@ -105,10 +68,6 @@ function mapControl(row: LiveControlRow, limits: P2PLiveLimits | null): P2PLiveS
     permissionsVerifiedAt: row.permissions_verified_at
       ? new Date(row.permissions_verified_at).toISOString()
       : null,
-    minPriceNgn: limits?.minPriceNgn ?? null,
-    maxPriceNgn: limits?.maxPriceNgn ?? null,
-    maxChangeNgn: limits?.maxChangeNgn ?? config.p2pLiveMaxChangeNgn,
-    limitsConfigured: Boolean(limits),
   };
 }
 
@@ -121,7 +80,7 @@ export async function getP2PLiveStatus(): Promise<P2PLiveStatus> {
   );
   const row = result.rows[0] as LiveControlRow | undefined;
   if (!row) throw new Error("P2P live control row is missing");
-  return mapControl(row, configuredLimits());
+  return mapControl(row);
 }
 
 async function insertAuditEvent(
@@ -143,6 +102,14 @@ export async function resetP2PLiveModeAtStartup(): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await client.query(
+      `UPDATE public.p2p_ad_repricing_configs
+       SET pause_reason = NULL, paused_at = NULL, updated_at = NOW()
+       WHERE pause_reason = 'Reference price or minimum margin is missing, invalid, or stale'
+          OR pause_reason = 'Proposed price is outside the configured live price boundaries'
+          OR pause_reason = 'Proposed price change exceeds the configured maximum change'
+          OR pause_reason LIKE 'Proposed price change exceeds the maximum allowed deviation of %'`,
+    );
     const selected = await client.query(
       `SELECT live_enabled, emergency_stopped, auto_repricing_enabled
        FROM public.p2p_live_control
@@ -223,10 +190,8 @@ export async function enableP2PLiveMode(
   actor: string,
   requestId?: string,
 ): Promise<P2PLiveStatus> {
-  let limits: P2PLiveLimits;
   let access: { ownAdCount: number; paymentMethodCount: number };
   try {
-    limits = requireConfiguredLimits();
     assertCredentialsConfigured();
     access = await verifyP2PLivePermissions();
   } catch (error) {
@@ -267,11 +232,10 @@ export async function enableP2PLiveMode(
       permissionCheck: "read-write FiatP2P Advertising; no P2P order or Wallet permissions",
       ownAdCount: access.ownAdCount,
       paymentMethodCount: access.paymentMethodCount,
-      limits,
     });
     await client.query("COMMIT");
     logger.warn({ actor }, "Live P2P advertisement updates enabled");
-    return mapControl(row, limits);
+    return mapControl(row);
   } catch (error) {
     try {
       await client.query("ROLLBACK");
@@ -312,7 +276,7 @@ export async function stopP2PLiveMode(
     });
     await client.query("COMMIT");
     logger.warn({ actor }, "P2P emergency STOP activated");
-    return mapControl(row, configuredLimits());
+    return mapControl(row);
   } catch (error) {
     try {
       await client.query("ROLLBACK");
@@ -327,32 +291,15 @@ export async function stopP2PLiveMode(
   }
 }
 
-type P2PAdRepricingSettings = {
-  adId: string;
-  tokenId: "BTC" | "USDT";
-  currencyId: "NGN";
-  side: "0" | "1";
-  pauseReason: string | null;
-};
-
 export async function setP2PAutomaticRepricing(
   actor: string,
   enabled: boolean,
-  scanIntervalMs: number,
   requestId?: string,
 ): Promise<P2PLiveStatus> {
-  if (!Number.isSafeInteger(scanIntervalMs)
-    || scanIntervalMs < MIN_P2P_SCAN_INTERVAL_MS
-    || scanIntervalMs > MAX_P2P_SCAN_INTERVAL_MS) {
-    throw new P2PLiveError(
-      `Scan interval must be between ${MIN_P2P_SCAN_INTERVAL_MS} and ${MAX_P2P_SCAN_INTERVAL_MS} milliseconds`,
-    );
-  }
   if (enabled) {
     if (!config.p2pAutoScanEnabled) {
       throw new P2PLiveError("P2P_AUTO_SCAN=false prevents automatic repricing", 409);
     }
-    requireConfiguredLimits();
     assertCredentialsConfigured();
     await verifyP2PLivePermissions();
   }
@@ -374,34 +321,25 @@ export async function setP2PAutomaticRepricing(
       throw new P2PLiveError("Enable LIVE mode and clear emergency STOP before automatic repricing", 409);
     }
     if (enabled) {
-      const targetAdId = await getActiveTargetAdId();
-      if (!targetAdId) {
-        throw new P2PLiveError("Verify a target advertisement before enabling automatic repricing", 409);
-      }
-      const targetConfig = await client.query(
-        `SELECT 1
-         FROM public.p2p_ad_repricing_configs
-         WHERE ad_id = $1
-           AND (pause_reason IS NULL OR pause_reason =
-             'Reference price or minimum margin is missing, invalid, or stale')
-         FOR UPDATE`,
-        [targetAdId],
+      const managedAds = await client.query(
+        `SELECT EXISTS (
+           SELECT 1 FROM public.target_advertisements
+           WHERE is_active = TRUE AND verification_status = 'verified'
+         ) AS has_managed_ads`,
       );
-      if (!targetConfig.rowCount) {
-        throw new P2PLiveError("The target advertisement is paused; resolve its safety issue before enabling repricing", 409);
+      if (managedAds.rows[0]?.has_managed_ads !== true) {
+        throw new P2PLiveError("Add and verify at least one advertisement ID before enabling Auto", 409);
       }
     }
     const updated = await client.query(
       `UPDATE public.p2p_live_control
        SET auto_repricing_enabled = $1,
-           scan_interval_ms = $2,
-           scan_interval_source = 'dashboard',
-           updated_by = $3,
+           updated_by = $2,
            updated_at = NOW()
        WHERE id = 1
        RETURNING live_enabled, emergency_stopped, auto_repricing_enabled,
                  scan_interval_ms, permissions_verified_at`,
-      [enabled, scanIntervalMs, actor],
+      [enabled, actor],
     );
     const row = updated.rows[0] as LiveControlRow | undefined;
     if (!row) throw new Error("P2P live control row is missing");
@@ -411,10 +349,10 @@ export async function setP2PAutomaticRepricing(
       actor,
       enabled ? "p2p_automatic_repricing_enabled" : "p2p_automatic_repricing_disabled",
       enabled ? "success" : "stopped",
-      { scanIntervalMs },
+      { enabled },
     );
     await client.query("COMMIT");
-    return mapControl(row, configuredLimits());
+    return mapControl(row);
   } catch (error) {
     try {
       await client.query("ROLLBACK");
@@ -531,8 +469,6 @@ export async function getP2PAutomationMetrics(): Promise<{
 export function validateLiveAdUpdate(
   proposal: P2PPriceProposal & { id: string },
   ad: P2PAd,
-  limits: P2PLiveLimits,
-  repricing: P2PAdRepricingSettings,
   _now = Date.now(),
 ): void {
   if (!liveAdIdPattern.test(proposal.ownAdId) || ad.id !== proposal.ownAdId) {
@@ -547,13 +483,6 @@ export function validateLiveAdUpdate(
   if ((proposal.side !== "0" && proposal.side !== "1") || ad.side !== proposal.side) {
     throw new P2PLiveError("Advertisement trading direction did not match the stored proposal");
   }
-  if (repricing.adId !== proposal.ownAdId
-    || repricing.tokenId !== proposal.tokenId
-    || repricing.currencyId !== proposal.currencyId
-    || repricing.side !== proposal.side
-    || repricing.pauseReason) {
-    throw new P2PLiveError("Automatic repricing is disabled or paused for this advertisement", 409);
-  }
   if (ad.status !== 10 || ad.priceType !== "0") {
     throw new P2PLiveError("Only online fixed-price advertisements can be updated");
   }
@@ -564,9 +493,6 @@ export function validateLiveAdUpdate(
   const currentPrice = ngnUnits(ad.price, "Current advertisement price");
   const proposalCurrentPrice = ngnUnits(proposal.currentPrice, "Proposal current price");
   const proposedPrice = ngnUnits(proposal.proposedPrice, "Proposed price");
-  const minPrice = ngnUnits(limits.minPriceNgn, "Configured minimum price");
-  const maxPrice = ngnUnits(limits.maxPriceNgn, "Configured maximum price");
-  const maxChange = ngnUnits(limits.maxChangeNgn, "Configured maximum price change");
   const minAmount = ngnUnits(ad.minAmount, "Advertisement minimum limit");
   const maxAmount = ngnUnits(ad.maxAmount, "Advertisement maximum limit");
 
@@ -579,30 +505,12 @@ export function validateLiveAdUpdate(
   if (currentPrice !== proposalCurrentPrice) {
     throw new P2PLiveError("Advertisement price changed after this proposal; run a fresh scan", 409, true);
   }
-  if (proposedPrice < minPrice || proposedPrice > maxPrice) {
-    throw new P2PLiveError("Proposed price is outside the configured live price boundaries", 409, true);
-  }
   const actualChange = proposedPrice > currentPrice
     ? proposedPrice - currentPrice
     : currentPrice - proposedPrice;
   const recordedChange = ngnUnits(proposal.priceDeltaNgn, "Proposal price change");
   if (actualChange === 0n || actualChange !== recordedChange) {
     throw new P2PLiveError("Proposal price change is invalid or no longer applicable");
-  }
-  if (actualChange > maxChange) {
-    throw new P2PLiveError("Proposed price change exceeds the configured maximum change", 409, true);
-  }
-  // Relative price-deviation guard (P2P_MAX_PRICE_DEVIATION_PERCENT, default
-  // 10%): rejects suspicious proposals such as multi-million-NGN jumps caused
-  // by stale references or data glitches, before any live update is attempted.
-  const deviationBasisPoints = BigInt(Math.round(config.p2pMaxPriceDeviationPercent * 100));
-  const maxRelativeChange = currentPrice * deviationBasisPoints / 10_000n;
-  if (actualChange > maxRelativeChange) {
-    throw new P2PLiveError(
-      `Proposed price change exceeds the maximum allowed deviation of ${config.p2pMaxPriceDeviationPercent}% from the current price`,
-      409,
-      true,
-    );
   }
 }
 
@@ -670,28 +578,6 @@ function safeErrorMessage(error: unknown): string {
   return message.replace(/(api[_-]?key|api[_-]?secret|password|token|signature)=?[^&\s]*/gi, "$1=[REDACTED]");
 }
 
-async function getP2PAdRepricingSettings(
-  adId: string,
-): Promise<P2PAdRepricingSettings | null> {
-  const result = await pool.query(
-    `SELECT ad_id, token_id, currency_id, side, pause_reason
-     FROM public.p2p_ad_repricing_configs
-     WHERE ad_id = $1`,
-    [adId],
-  );
-  const row = result.rows[0];
-  if (!row) return null;
-  return {
-    adId: row.ad_id as string,
-    tokenId: row.token_id as "BTC" | "USDT",
-    currencyId: row.currency_id as "NGN",
-    side: row.side === 0 ? "0" : "1",
-    pauseReason: row.pause_reason === "Reference price or minimum margin is missing, invalid, or stale"
-      ? null
-      : row.pause_reason as string | null,
-  };
-}
-
 async function pauseAutomaticRepricing(
   requestId: string | undefined,
   actor: string,
@@ -741,6 +627,11 @@ async function pauseAdvertisementRepricing(
        SET pause_reason = $2, paused_at = NOW(), updated_at = NOW()
        WHERE ad_id = $1`,
       [adId, reason],
+    );
+    await client.query(
+      `UPDATE public.p2p_live_control
+       SET auto_repricing_enabled = FALSE, updated_by = 'system', updated_at = NOW()
+       WHERE id = 1`,
     );
     await insertAuditEvent(client, requestId, actor, "p2p_ad_repricing_paused", "paused", {
       adId,
@@ -815,17 +706,6 @@ async function recordUpdateStart(
       throw new P2PLiveError("This proposal has already been submitted; run a fresh scan before another update", 409);
     }
 
-    const oneMinuteUpdates = await client.query(
-      `SELECT COUNT(*)::integer AS count
-       FROM public.audit_events
-       WHERE action = 'p2p_live_ad_update_started'
-         AND details->>'adId' = $1
-         AND created_at >= NOW() - INTERVAL '1 minute'`,
-      [proposal.ownAdId],
-    );
-    if (Number(oneMinuteUpdates.rows[0]?.count ?? 0) >= config.p2pMaximumUpdatesPerAdPerMinute) {
-      throw new P2PLiveError("The configured per-ad updates-per-minute limit has been reached", 429);
-    }
     const bybitLimit = await client.query(
       `SELECT COUNT(*)::integer AS count
        FROM public.audit_events
@@ -903,11 +783,6 @@ export async function applyP2PPriceProposal(
   actor: string,
   requestId?: string,
 ): Promise<{ adId: string; updatedPrice: string; apiResponse: unknown }> {
-  const adUpdateLock = await tryAcquireAdUpdateLock(proposalId, serverInstanceId);
-  if (!adUpdateLock.acquired) {
-    throw new P2PLiveError("Another update for this proposal is already running", 409);
-  }
-  const limits = requireConfiguredLimits();
   const status = await getP2PLiveStatus();
   if (status.mode !== "live" || status.emergencyStopped) {
     throw new P2PLiveError("Enable live mode and clear emergency STOP before applying a price update", 409);
@@ -919,38 +794,24 @@ export async function applyP2PPriceProposal(
   const proposal = await getP2PProposalById(proposalId);
   if (!proposal) throw new P2PLiveError("Price proposal was not found", 404);
 
-  // CRITICAL SAFETY RESTRICTION: Only allow updates to the configured target advertisement.
-  // This is the core restriction for the Target Advertisement ID feature.
-  const activeTargetAdId = await getActiveTargetAdId();
-  if (!activeTargetAdId) {
+  if (!await isTargetAdUpdatePermitted(proposal.ownAdId)) {
     throw new P2PLiveError(
-      "No target advertisement is configured. All ad updates are blocked for safety.",
+      "This advertisement is not on the verified managed-ad list; add its ID before updating it",
       409,
-      true,
-    );
-  }
-  if (proposal.ownAdId !== activeTargetAdId) {
-    throw new P2PLiveError(
-      `Proposal is for ad ${proposal.ownAdId} but the configured target is ${activeTargetAdId}. ` +
-      "Only the verified target advertisement can be updated. Other ads are untouched.",
-      409,
-      true,
     );
   }
 
-  const lockClient = await recordUpdateStart(proposalId, proposal, actor, requestId);
+  const adUpdateLock = await tryAcquireAdUpdateLock(proposal.ownAdId, serverInstanceId);
+  if (!adUpdateLock.acquired) {
+    throw new P2PLiveError("Another update for this advertisement is already running", 409);
+  }
 
-  // Distributed rate-limit: per-ad per-minute
-  const perMinuteLimit = await checkDistributedRateLimit(
-    `p2p:ratelimit:ad:${proposal.ownAdId}:minute`,
-    config.p2pMaximumUpdatesPerAdPerMinute,
-    60,
-  );
-  if (!perMinuteLimit.allowed) {
-    throw new P2PLiveError(
-      `The configured per-ad updates-per-minute limit has been reached${perMinuteLimit.reason ? `: ${perMinuteLimit.reason}` : ""}`,
-      429,
-    );
+  let lockClient: PoolClient;
+  try {
+    lockClient = await recordUpdateStart(proposalId, proposal, actor, requestId);
+  } catch (error) {
+    await releaseAdUpdateLock(adUpdateLock);
+    throw error;
   }
 
   let apiResponseForAudit: unknown;
@@ -965,38 +826,21 @@ export async function applyP2PPriceProposal(
       throw new P2PLiveError("Advertisement is not present in the authenticated account's own ad list", 403, true);
     }
     const currentAd = await fetchP2PAdDetails(proposal.ownAdId);
-    const repricingSettings = await getP2PAdRepricingSettings(proposal.ownAdId);
-    if (!repricingSettings) {
-      throw new P2PLiveError("Advertisement has no saved automatic repricing configuration", 409);
-    }
-    validateLiveAdUpdate(proposal, currentAd, limits, repricingSettings);
+    validateLiveAdUpdate(proposal, currentAd);
     const userPayments = await fetchP2PUserPayments();
-    const latestSettings = await getP2PAdRepricingSettings(proposal.ownAdId);
     const finalAd = await fetchP2PAdDetails(proposal.ownAdId);
-    if (!latestSettings) {
-      throw new P2PLiveError("Advertisement repricing configuration was removed", 409);
-    }
     validateProposalAge(proposal.createdAt);
-    validateLiveAdUpdate(proposal, finalAd, limits, latestSettings);
+    validateLiveAdUpdate(proposal, finalAd);
     const paymentIds = resolveAdPaymentIds(finalAd, userPayments);
     const currentStatus = await getP2PLiveStatus();
     if (currentStatus.mode !== "live" || currentStatus.emergencyStopped
       || (actor === "system:auto" && !currentStatus.automaticRepricingEnabled)) {
       throw new P2PLiveError("Live update cancelled because emergency STOP is active", 409);
     }
-    validateProposalAge(proposal.createdAt);
-
-    // RE-VERIFY TARGET AD BEFORE UPDATE: Ensure the target hasn't changed during processing.
-    const targetBeforeUpdate = await getActiveTargetAdId();
-    if (targetBeforeUpdate !== proposal.ownAdId) {
-      throw new P2PLiveError(
-        `Target advertisement changed during processing. ` +
-        `Expected ${proposal.ownAdId}, found ${targetBeforeUpdate ?? "none"}. ` +
-        "Update aborted for safety.",
-        409,
-        true,
-      );
+    if (!await isTargetAdUpdatePermitted(proposal.ownAdId)) {
+      throw new P2PLiveError("Advertisement was removed from the managed-ad list; update cancelled", 409);
     }
+    validateProposalAge(proposal.createdAt);
 
     updateAttempted = true;
     const response = await updateP2PAd(
@@ -1034,9 +878,6 @@ export async function applyP2PPriceProposal(
       durationMs: Date.now() - startedAt,
     });
     outcomeRecorded = true;
-
-    // Record the successful update in the target advertisement table.
-    await recordTargetAdUpdate(actor, proposal.ownAdId, confirmedAd.price, requestId);
 
     logger.warn({
       actor,
